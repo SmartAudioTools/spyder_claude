@@ -21,6 +21,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from qtpy.QtCore import QEvent, QObject, QSettings, Qt, Signal  # noqa: E402
+from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
                             QVBoxLayout, QWidget)
 
@@ -1274,6 +1275,34 @@ class TestDemandesDesSessions(Banc):
         APP.processEvents()
         self.assertNotIn(vue, f.sessions())
         self.assertIn("sess-worker", f._sessions_fermees())
+
+    def test_relever_tape_clear_puis_le_message_une_fois_la_session_neuve_demarree(self):
+        f = self.fenetre_prete()
+        f.SONDE_RELEVE, f.APRES_DEMARRAGE, f.PAUSE_VALIDATION_DICTEE = 20, 20, 10
+        depot = self.depot()
+        f.demande_du_menu("lancer\t%s\n" % depot)
+        vue = f.sessions()[-1]
+        self.statusline(os.getpid(), f.identifiant_de(vue), "sess-sup", depot)
+        f.relire_le_registre()
+        etat_instances.deposer_demande_au_dock("d1", "relever\tsess-sup\tsupervise : relis\n")
+        f.relire_le_registre()
+        self.assertEqual(etat_instances.reponse_du_dock("d1"), "ok sess-sup")
+        QTest.qWait(30)                      # CR de /clear parti, sonde armee
+        self.assertEqual(vue.envois[-2:], ["/clear", "\r"])
+        for _ in range(3):                   # le tour finit, sorties : la session n'a pas change
+            QTest.qWait(30)
+            vue.sig_sortie.emit()
+        QTest.qWait(150)
+        self.assertNotIn("supervise : relis", vue.envois)
+        self.statusline(os.getpid(), f.identifiant_de(vue), "sess-neuve", depot)  # SessionStart clear
+        QTest.qWait(150)
+        self.assertEqual(vue.envois[-2:], ["supervise : relis", "\r"])
+        self.assertEqual(f._conversations[vue][0], "sess-neuve")
+        etat_instances.deposer_demande_au_dock("d2", "relever\tsess-sup\t\n")
+        etat_instances.deposer_demande_au_dock("d3", "relever\tsess-autre\tx\n")
+        f.relire_le_registre()
+        self.assertEqual(etat_instances.reponse_du_dock("d2"), "refus message de releve vide")
+        self.assertTrue(etat_instances.reponse_du_dock("d3").startswith("refus aucun onglet"))
 
     def test_fermer_refuse_une_session_que_ce_dock_ne_tient_pas(self):
         f = self.fenetre_prete()

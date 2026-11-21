@@ -868,7 +868,64 @@ class FenetreClaude(QMainWindow):
                     self._fermer_session(vue)
                     return "ok %s" % session
             return "refus aucun onglet de ce dock ne tient la session %s" % session
+        if mode == "relever":
+            session, message = (champs[1:] + ["", ""])[:2]
+            if not message.strip():
+                return "refus message de releve vide"
+            for vue, (conversation, _dossier) in list(self._conversations.items()):
+                if conversation == session:
+                    self._relever(vue, session, message)
+                    return "ok %s" % session
+            return "refus aucun onglet de ce dock ne tient la session %s" % session
         return "refus demande inconnue : %s" % mode
+
+    # Releve d'un Superviseur DANS SON ONGLET (21/11/2026, le professeur : « je préférerais qu'en
+    # fait le relais il se fasse dans le même onglet que le superviseur initial » - l'onglet en
+    # haut a gauche reste le Superviseur). `relever<TAB>session_id<TAB>message` : le dock tape
+    # `/clear` dans l'onglet qui tient cette session, puis, la session NEUVE demarree, le premier
+    # message du successeur. Documente (code.claude.com/docs, commands.md et sessions.md) : une
+    # commande tapee pendant un tour est MISE EN FILE et jouee a la fin du tour - le Superviseur
+    # peut donc demander sa releve depuis son dernier Bash ; /clear sans argument GARDE le nom
+    # pose par -n ou /rename (avec un argument, il nommerait l'ANCIENNE session). Le message, lui,
+    # ne se tape qu'apres : un message en file part des la fin des outils en cours, il entrerait
+    # dans l'ancienne conversation.
+    # Signal du « apres » : le hook SessionStart (sans matcher, donc aussi source=clear) de
+    # claude-usage-hook.py ecrit le NOUVEAU session_id dans usage-<pid>, sous le CU_PANE de cet
+    # onglet ; le dock le lit toutes les SONDE_RELEVE ms. Remplace un premier jet « 5 s sans
+    # sortie » (relecture du 21/11 au soir : un tour muet 5 s, une boite de permission, et le
+    # message partait dans l'ancienne conversation, emporte ensuite par /clear, sans rattrapage).
+    # Ce qu'il attrape A TORT : rien de connu - un autre changement de session dans cet onglet
+    # pendant l'attente supposerait un second /clear. Ce qu'il rate : le hook absent ou en echec
+    # - abandon au bout de PLAFOND_RELEVE, l'onglet reste vide sur la session neuve (le message
+    # se tape alors a la main).
+    SONDE_RELEVE = 500
+    APRES_DEMARRAGE = 1500
+    PLAFOND_RELEVE = 30 * 60 * 1000
+
+    def _relever(self, vue, ancienne, message):
+        onglet = str(self._identifiants.get(vue, ""))
+        vue.envoyer("/clear")
+        sonde = QTimer(vue)
+        sonde.setInterval(self.SONDE_RELEVE)
+        debut = time.monotonic()
+
+        def sonder():
+            neuve = usage.sessions_par_onglet().get(onglet, ("", ""))[0]
+            if neuve and neuve != ancienne:
+                sonde.stop()
+                self._conversations[vue] = (neuve, self._conversations.get(vue, ("", ""))[1])
+                self._differer(vue, self.APRES_DEMARRAGE,
+                               lambda: self._taper_la_dictee(vue, message, valider=True))
+            elif (time.monotonic() - debut) * 1000 > self.PLAFOND_RELEVE:
+                sonde.stop()
+
+        sonde.timeout.connect(sonder)
+
+        def valider_clear():
+            vue.envoyer("\r")
+            sonde.start()
+
+        self._differer(vue, self.PAUSE_VALIDATION_DICTEE, valider_clear)
 
     @staticmethod
     def _nom_du_depot(dossier):
