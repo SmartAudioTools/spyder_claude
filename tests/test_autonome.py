@@ -123,10 +123,10 @@ class Banc(unittest.TestCase):
         self.fenetres.append(fenetre)
         return fenetre
 
-    def statusline(self, pid, pane, session, dossier="/projet"):
+    def statusline(self, pid, pane, session, dossier="/projet", horodatage=1):
         """Ce qu'ecrit claude-statusline.sh pour une instance vivante (`pid`)."""
         usage.deposer_usage(pid, {"CU_PANE": pane, "CU_SESSION": session,
-                                  "CU_DOSSIER": dossier, "CU_HORODATAGE": 1,
+                                  "CU_DOSSIER": dossier, "CU_HORODATAGE": horodatage,
                                   "CU_CENTIMES": 0},
                             dossier=os.path.join(self.temporaire, "claude-windows"))
 
@@ -1278,7 +1278,7 @@ class TestDemandesDesSessions(Banc):
 
     def test_relever_tape_clear_puis_le_message_une_fois_la_session_neuve_demarree(self):
         f = self.fenetre_prete()
-        f.SONDE_RELEVE, f.APRES_DEMARRAGE, f.PAUSE_VALIDATION_DICTEE = 20, 20, 10
+        f.SONDE_RELEVE, f.APRES_DEMARRAGE, f.PAUSE_VALIDATION_DICTEE, f.VERIF_ENVOI = 20, 20, 10, 400
         depot = self.depot()
         f.demande_du_menu("lancer\t%s\n" % depot)
         vue = f.sessions()[-1]
@@ -1287,7 +1287,7 @@ class TestDemandesDesSessions(Banc):
         etat_instances.deposer_demande_au_dock("d1", "relever\tsess-sup\tsupervise : relis\n")
         f.relire_le_registre()
         self.assertEqual(etat_instances.reponse_du_dock("d1"), "ok sess-sup")
-        QTest.qWait(30)                      # CR de /clear parti, sonde armee
+        QTest.qWait(100)                     # CR de /clear parti, sonde armee
         self.assertEqual(vue.envois[-2:], ["/clear", "\r"])
         for _ in range(3):                   # le tour finit, sorties : la session n'a pas change
             QTest.qWait(30)
@@ -1298,6 +1298,13 @@ class TestDemandesDesSessions(Banc):
         QTest.qWait(150)
         self.assertEqual(vue.envois[-2:], ["supervise : relis", "\r"])
         self.assertEqual(f._conversations[vue][0], "sess-neuve")
+        # CR perdu (aucun UserPromptSubmit) : retapé ; le hook réécrit l'horodatage : plus rien.
+        QTest.qWait(f.PAUSE_VALIDATION_DICTEE + f.VERIF_ENVOI + 100)
+        self.assertEqual(vue.envois[-3:], ["supervise : relis", "\r", "\r"])
+        self.statusline(os.getpid(), f.identifiant_de(vue), "sess-neuve", depot, horodatage=2)
+        n = len(vue.envois)
+        QTest.qWait(2 * (f.PAUSE_VALIDATION_DICTEE + f.VERIF_ENVOI) + 100)
+        self.assertEqual(len(vue.envois), n)
         etat_instances.deposer_demande_au_dock("d2", "relever\tsess-sup\t\n")
         etat_instances.deposer_demande_au_dock("d3", "relever\tsess-autre\tx\n")
         f.relire_le_registre()

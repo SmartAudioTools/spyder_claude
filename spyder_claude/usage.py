@@ -235,6 +235,18 @@ def sessions_par_onglet(dossier=None):
     return resultat
 
 
+
+def horodatages_par_onglet(dossier=None):
+    """{identifiant d'onglet (CU_PANE): CU_HORODATAGE} - le dernier passage d'un hook
+    (SessionStart, UserPromptSubmit, Stop) dans cet onglet. Sert au dock a savoir qu'un
+    message tape est bien PARTI : UserPromptSubmit le reecrit a l'envoi (30/11/2026)."""
+    resultat = {}
+    for valeurs in _lire_usages(dossier).values():
+        pane = valeurs.get("CU_PANE") or ""
+        if pane:
+            resultat[pane] = max(resultat.get(pane, 0), _entier(valeurs.get("CU_HORODATAGE"), 0))
+    return resultat
+
 #: Prefixe du sujet annonce par une session (claude-sujet.sh), suivi de son session_id.
 PREFIXE_SUJET = "sujet-"
 

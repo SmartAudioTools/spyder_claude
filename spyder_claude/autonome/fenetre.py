@@ -933,7 +933,7 @@ class FenetreClaude(QMainWindow):
                 sonde.stop()
                 self._conversations[vue] = (neuve, self._conversations.get(vue, ("", ""))[1])
                 self._differer(vue, self.APRES_DEMARRAGE,
-                               lambda: self._taper_la_dictee(vue, message, valider=True))
+                               lambda: self._taper_et_verifier(vue, message))
             elif (time.monotonic() - debut) * 1000 > self.PLAFOND_RELEVE:
                 sonde.stop()
 
@@ -944,6 +944,36 @@ class FenetreClaude(QMainWindow):
             sonde.start()
 
         self._differer(vue, self.PAUSE_VALIDATION_DICTEE, valider_clear)
+
+    # Verification de l'envoi (30/11/2026) : 4 releves sur 124 (21-30/11) ont laisse le message
+    # DANS la zone de saisie - le CR tape 300 ms apres le texte perdu, ou devenu saut de ligne
+    # (transcript 186d9fbd : quatre messages colles puis « \n\n\n\n »), le Superviseur neuf
+    # muet jusqu'a une notification de tache 12 a 69 min plus tard. Cause probable, non
+    # prouvee : machine chargee, Claude Code traite encore le texte comme un collage a
+    # l'arrivee du CR. Temoin d'envoi : le hook UserPromptSubmit (claude-usage-hook.py) reecrit
+    # CU_HORODATAGE de cet onglet a l'envoi - le meme registre que la sonde du /clear. Toujours
+    # celui d'avant la frappe VERIF_ENVOI ms apres le CR : CR retape, RELANCES_ENVOI fois au
+    # plus. Ecarte : le titre de l'onglet (temoin anime de Claude Code) - affichage, pas
+    # evenement. Ce qu'il attrape A TORT : un hook UserPromptSubmit qui echoue (CR sur saisie
+    # vide, sans effet). Ce qu'il rate : rien de connu.
+    VERIF_ENVOI = 2000
+    RELANCES_ENVOI = 5
+
+    def _taper_et_verifier(self, vue, message):
+        onglet = str(self._identifiants.get(vue, ""))
+        avant = usage.horodatages_par_onglet().get(onglet, 0)
+        self._taper_la_dictee(vue, message, valider=True)
+        self._verifier_envoi(vue, onglet, avant, self.RELANCES_ENVOI)
+
+    def _verifier_envoi(self, vue, onglet, avant, reste):
+        def verifier():
+            if reste <= 0 or vue not in self._vues \
+                    or usage.horodatages_par_onglet().get(onglet, 0) > avant:
+                return
+            vue.envoyer("\r")
+            self._verifier_envoi(vue, onglet, avant, reste - 1)
+
+        self._differer(vue, self.PAUSE_VALIDATION_DICTEE + self.VERIF_ENVOI, verifier)
 
     @staticmethod
     def _nom_du_depot(dossier):
