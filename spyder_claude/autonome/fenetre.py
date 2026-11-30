@@ -710,15 +710,33 @@ class FenetreClaude(QMainWindow):
         une, lance un dock (`--menu`) quand personne ne repond, sa Konsole sur un `refus` nu. Faux
         si un autre dock ecoute deja : c'est lui qui sert.
         """
+        # REPRISE DU CANAL (30/11/2026) : un dock qui n'ecoute pas re-essaie toutes les 5 s, et
+        # prend le canal des que celui qui le tenait se ferme (QLocalServer efface alors le
+        # socket). Avant, `ecouter` n'etait tente qu'UNE fois, au demarrage : le dock du 29/11
+        # 21:31 n'avait plus de canal le 30/11 (aucun socket, un seul dock vivant), et « Nouvelle
+        # session Opus » de Dolphin, sans reponse, ouvrait une session dans un SECOND dock.
+        # Le minuteur tourne en permanence (un os.path.exists toutes les 5 s) : il rattrape aussi
+        # le socket EFFACE sous un dock qui ecoute encore - le dock ecoute alors dans le vide.
+        if getattr(self, "_reprise_canal", None) is None:
+            self._reprise_canal = QTimer(self)
+            self._reprise_canal.setInterval(5000)
+            self._reprise_canal.timeout.connect(self.ecouter)
+            self._reprise_canal.start()
         chemin = chemin_du_canal()
+        serveur = getattr(self, "_serveur", None)
+        if serveur is not None and serveur.isListening():
+            if os.path.exists(chemin):
+                return True
+            serveur.close()
         sonde = QLocalSocket(self)
         sonde.connectToServer(chemin)
         if sonde.waitForConnected(200):
             sonde.abort()
             return False
         QLocalServer.removeServer(chemin)   # socket orphelin d'un dock mort
-        self._serveur = QLocalServer(self)
-        self._serveur.newConnection.connect(self._accepter)
+        if serveur is None:
+            self._serveur = QLocalServer(self)
+            self._serveur.newConnection.connect(self._accepter)
         return self._serveur.listen(chemin)
 
     def _accepter(self):
