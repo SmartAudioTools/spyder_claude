@@ -394,6 +394,7 @@ class FenetreClaude(QMainWindow):
         self._identifiants_fermes = set()
         self._etats = {}
         self._etats_osc = {}
+        self._notifications = {}    # vue -> identifiant de sa bulle « en attente » (notify-send)
         self._dernieres_vitesses = {}
         self._lisseur = usage.Lisseur()
         self._dernieres_fenetres = None
@@ -1485,6 +1486,7 @@ class FenetreClaude(QMainWindow):
             self._identifiants_fermes.add(identifiant)
         self._etats.pop(vue, None)
         self._etats_osc.pop(vue, None)
+        self._notifications.pop(vue, None)
         self._dernieres_vitesses.pop(vue, None)
         self._conversations.pop(vue, None)
         self._dossiers.pop(vue, None)
@@ -1848,8 +1850,7 @@ class FenetreClaude(QMainWindow):
         for vue, identifiant in list(self._identifiants.items()):
             etat = etats.get(identifiant, self._etats_osc.get(vue))
             if etat != self._etats.get(vue):
-                self._etats[vue] = etat
-                self._appliquer_etat(vue, etat)
+                self._changer_etat(vue, etat)
 
         self._rafraichir_vocal()
         for identifiant, ligne in etat_instances.demandes_au_dock():
@@ -2047,9 +2048,48 @@ class FenetreClaude(QMainWindow):
         self._etats_osc[vue] = etat = connues.get(couleur.lower(), "busy")
         if (self._identifiants.get(vue) not in etat_instances.etats_par_onglet()
                 and etat != self._etats.get(vue)):
-            self._etats[vue] = etat
-            self._appliquer_etat(vue, etat)
+            self._changer_etat(vue, etat)
             if etat == "waiting":
+                self.activer_session(self._identifiants.get(vue))
+
+    def _changer_etat(self, vue, etat):
+        """Un changement d'etat (registre ou OSC 11) : couleur, et bulle KDE si la session
+        passe EN ATTENTE alors que le dock n'est pas au premier plan ([CLA-7] point 2 : la
+        couleur des onglets ne se voit que fenetre visible). Pas de bulle pour le premier etat
+        connu d'une vue : au lancement du dock, chaque session reprise annoncerait sinon son
+        etat. « Connu » = deja passe ici, meme a None (entree du registre perdue puis revenue)."""
+        connu = vue in self._etats
+        self._etats[vue] = etat
+        self._appliquer_etat(vue, etat)
+        if (etat == "waiting" and connu
+                and (self.isMinimized() or not self.isActiveWindow())):
+            self._notifier_l_attente(vue)
+
+    def _notifier_l_attente(self, vue):
+        """`notify-send`, comme claude-voix.sh et claude-dictee.sh (application « Claude »),
+        avec une action « Afficher » qui ramene le dock sur la session. Une bulle par session,
+        remplacee (`-r`) a la question suivante au lieu de s'empiler ; l'identifiant vient de
+        `-p`, premiere ligne de la sortie, l'action choisie (`-A`) de la suivante."""
+        titre = self._sujets.get(vue) or self._titres.get(vue) or "Claude"
+        arguments = ["-a", "Claude", "-i", "dialog-question", "-p",
+                     "-A", "afficher=Afficher"]
+        if self._notifications.get(vue):
+            arguments += ["-r", self._notifications[vue]]
+        arguments += ["Claude attend votre réponse", titre]
+        processus = QProcess(self)
+        processus.readyReadStandardOutput.connect(
+            lambda p=processus, v=vue: self._lire_la_notification(p, v))
+        processus.finished.connect(processus.deleteLater)
+        processus.errorOccurred.connect(processus.deleteLater)   # notify-send absent : pas de finished
+        processus.start("notify-send", arguments)
+        return arguments
+
+    def _lire_la_notification(self, processus, vue):
+        for ligne in bytes(processus.readAllStandardOutput()).decode(errors="replace").split():
+            if ligne.isdigit() and vue in self._vues:
+                self._notifications[vue] = ligne
+            elif ligne == "afficher" and vue in self._vues:
+                self._se_montrer()
                 self.activer_session(self._identifiants.get(vue))
 
     def _appliquer_etat(self, vue, etat):

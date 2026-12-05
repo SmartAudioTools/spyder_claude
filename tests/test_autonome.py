@@ -1447,5 +1447,83 @@ class TestRevueDesChangements(Banc):
             os.environ["PATH"] = chemin
 
 
+class TestNotificationDAttente(Banc):
+    """[CLA-7] point 2 : bulle KDE quand une session passe en attente, dock pas au premier
+    plan. notify-send n'est JAMAIS lance : `_notifier_l_attente` est remplace."""
+
+    def fenetre(self, **valeurs):
+        f = super().fenetre(**valeurs)
+        self.bulles = []
+        f._notifier_l_attente = self.bulles.append
+        return f
+
+    def test_passage_en_attente_dock_en_arriere_plan(self):
+        f = self.fenetre()
+        vue = f.ouvrir_session()
+        f._changer_etat(vue, "busy")       # premier etat connu : jamais de bulle
+        self.assertEqual(self.bulles, [])
+        f._changer_etat(vue, "waiting")
+        self.assertEqual(self.bulles, [vue])
+        f._changer_etat(vue, "idle")
+        self.assertEqual(self.bulles, [vue])
+
+    def test_premier_etat_en_attente_sans_bulle(self):
+        f = self.fenetre()
+        f._changer_etat(f.ouvrir_session(), "waiting")
+        self.assertEqual(self.bulles, [])
+
+    def test_entree_perdue_puis_attente_donne_une_bulle(self):
+        f = self.fenetre()
+        vue = f.ouvrir_session()
+        f._changer_etat(vue, "busy")
+        f._changer_etat(vue, None)
+        f._changer_etat(vue, "waiting")
+        self.assertEqual(self.bulles, [vue])
+
+    def test_dock_au_premier_plan_sans_bulle(self):
+        f = self.fenetre()
+        f.isActiveWindow = lambda: True
+        vue = f.ouvrir_session()
+        f._changer_etat(vue, "busy")
+        f._changer_etat(vue, "waiting")
+        self.assertEqual(self.bulles, [])
+
+    def test_la_bulle_se_remplace_et_son_action_ramene_la_session(self):
+        f = self.fenetre()
+        vue = f.ouvrir_session()
+        montrees, activees = [], []
+        f._se_montrer = lambda: montrees.append(1)
+        f.activer_session = activees.append
+        f._identifiants[vue] = "pane-1"
+
+        class Sortie:
+            def __init__(self, texte):
+                self.texte = texte
+
+            def readAllStandardOutput(self):
+                return self.texte
+        f._lire_la_notification(Sortie(b"17\n"), vue)
+        self.assertEqual(f._notifications[vue], "17")
+        self.assertEqual(montrees, [])
+        f._lire_la_notification(Sortie(b"afficher\n"), vue)
+        self.assertEqual((montrees, activees), ([1], ["pane-1"]))
+        # La bulle suivante remplace celle-ci : arguments construits sans lancer notify-send.
+        f2 = super().fenetre()
+        f2._notifications[vue] = "17"
+        f2._vues.append(vue)
+        lancees = []
+        from qtpy.QtCore import QProcess
+        demarrer = QProcess.start
+        QProcess.start = lambda self_, programme, arguments: lancees.append(
+            (programme, arguments))
+        try:
+            arguments = f2._notifier_l_attente(vue)
+        finally:
+            QProcess.start = demarrer
+        self.assertEqual(lancees[0][0], "notify-send")
+        self.assertIn("-r", arguments)
+        self.assertEqual(arguments[arguments.index("-r") + 1], "17")
+
+
 if __name__ == "__main__":
     unittest.main()
