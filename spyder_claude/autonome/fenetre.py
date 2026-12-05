@@ -56,6 +56,7 @@ from qtpy.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect, Q
                             QTabBar, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from spyder_claude import etat_instances, usage
+from spyder_claude.autonome import historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
@@ -686,6 +687,8 @@ class FenetreClaude(QMainWindow):
             action.triggered.connect(
                 lambda checked=False, d=dossier: self.ouvrir_session(d))
         menu.addSeparator()
+        passees = menu.addAction("Conversations passées…")
+        passees.triggered.connect(lambda checked=False: self.ouvrir_l_historique())
         autre = menu.addAction("Autre dossier…")
         autre.triggered.connect(lambda checked=False: self._choisir_un_autre_dossier())
         return menu
@@ -698,6 +701,25 @@ class FenetreClaude(QMainWindow):
         else:
             menu.exec_(self.cursor().pos())
         menu.deleteLater()
+
+    def ouvrir_l_historique(self):
+        """[CLA-7] point 3 : les conversations de tous les dossiers, avec recherche ; la
+        choisie se rouvre dans son dossier (`claude -r <id>`). Rend la session ouverte."""
+        dialogue = historique.DialogueHistorique(historique.conversations(), self)
+        try:
+            if not self._executer_le_dialogue(dialogue):     # 0 = Rejected
+                return None
+            choisie = dialogue.choisie()
+        finally:
+            dialogue.deleteLater()
+        if choisie is None:
+            return None
+        return self.ouvrir_session(choisie["dossier"], conversation=choisie["id"])
+
+    @staticmethod
+    def _executer_le_dialogue(dialogue):
+        """`exec_` ; le banc le remplace (pas de boucle modale offscreen)."""
+        return dialogue.exec_()
 
     def _choisir_un_autre_dossier(self):
         dossier = QFileDialog.getExistingDirectory(self, "Dossier de la nouvelle session",

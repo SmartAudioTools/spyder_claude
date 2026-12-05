@@ -1525,5 +1525,97 @@ class TestNotificationDAttente(Banc):
         self.assertEqual(arguments[arguments.index("-r") + 1], "17")
 
 
+class TestHistoriqueDesConversations(Banc):
+    """[CLA-7] point 3 : conversations de tous les dossiers, recherche, reprise dans leur
+    dossier. Transcripts factices sous un CLAUDE_CONFIG_DIR temporaire."""
+
+    def setUp(self):
+        super().setUp()
+        self.projets = os.path.join(self.temporaire, "config", "projects")
+        self.depot_a = os.path.join(self.temporaire, "SmartOS")
+        os.makedirs(self.depot_a)
+        self.ecrire("-a", "aaaa-1111", [
+            {"type": "custom-title", "customTitle": "Dock : bulles KDE", "sessionId": "x"},
+            {"type": "user", "cwd": self.depot_a, "isSidechain": False,
+             "message": {"role": "user", "content": "<command-name>/clear</command-name>"}},
+            {"type": "user", "cwd": self.depot_a,
+             "message": {"role": "user", "content": [{"type": "text", "text": "ajoute  une\nbulle"}]}},
+        ], date=2000)
+        self.ecrire("-b", "bbbb-2222", [
+            {"type": "user", "cwd": "/nulle/part",
+             "message": {"role": "user", "content": "corrige le barème de NSI"}},
+        ], date=3000)
+        self.ecrire("-c", "vide", [{"type": "mode", "mode": "x"}], date=4000)
+        self.ecrire("-d", "dddd-4444", [
+            {"type": "user", "cwd": self.depot_a, "isCompactSummary": True,
+             "message": {"role": "user", "content": "This session is being continued"}},
+            {"type": "user", "cwd": self.depot_a, "isMeta": True,
+             "message": {"role": "user", "content": "Base directory for this skill"}},
+            {"type": "user", "cwd": self.depot_a,
+             "message": {"role": "user", "content": "x" * 300000}},
+        ], date=1000)
+        ancien = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.dirname(self.projets)
+        self.addCleanup(lambda: os.environ.__setitem__("CLAUDE_CONFIG_DIR", ancien)
+                        if ancien is not None else os.environ.pop("CLAUDE_CONFIG_DIR", None))
+
+    def ecrire(self, projet, identifiant, entrees, date):
+        dossier = os.path.join(self.projets, projet)
+        os.makedirs(dossier, exist_ok=True)
+        chemin = os.path.join(dossier, identifiant + ".jsonl")
+        with open(chemin, "w", encoding="utf-8") as fichier:
+            for entree in entrees:
+                fichier.write(json.dumps(entree) + "\n")
+            fichier.write('{"type": "user", "coupe')     # ligne tronquee : ignoree
+        os.utime(chemin, (date, date))
+
+    def test_lecture_tri_et_filtre(self):
+        from spyder_claude.autonome import historique
+        liste = historique.conversations()
+        # bbbb : dossier disparu, non reprenable ; dddd : message tape au-dela de OCTETS_LUS.
+        self.assertEqual([c["id"] for c in liste], ["aaaa-1111"])
+        a = liste[0]
+        self.assertEqual((a["titre"], a["dossier"], a["apercu"]),
+                         ("Dock : bulles KDE", self.depot_a, "ajoute une bulle"))
+        b = historique.lire_conversation(os.path.join(self.projets, "-b", "bbbb-2222.jsonl"))
+        self.assertEqual(b["titre"], "corrige le barème de NSI")
+        self.assertIsNone(historique.lire_conversation(
+            os.path.join(self.projets, "-d", "dddd-4444.jsonl")))
+        liste.append(b)
+        self.assertEqual([c["id"] for c in historique.filtrer(liste, "BULLE smartos")],
+                         ["aaaa-1111"])
+        self.assertEqual(historique.filtrer(liste, "bulle nsi"), [])
+        self.assertEqual(len(historique.filtrer(liste, "  ")), 2)
+
+    def test_le_choix_rouvre_la_conversation_dans_son_dossier(self):
+        f = self.fenetre(commande="claude -r")
+
+        def choisir(dialogue):
+            dialogue.recherche.setText("bulles")
+            return True
+        f._executer_le_dialogue = choisir
+        vue = f.ouvrir_l_historique()
+        self.assertEqual(vue.demarrages[0][1], self.depot_a)
+        self.assertTrue(any("-r aaaa-1111" in envoi for envoi in vue.envois), vue.envois)
+
+    def test_annulation_et_dossier_disparu(self):
+        f = self.fenetre(commande="claude -r")
+        f._executer_le_dialogue = lambda dialogue: False
+        self.assertIsNone(f.ouvrir_l_historique())
+        f._executer_le_dialogue = lambda dialogue: (dialogue.recherche.setText("barème"),
+                                                    True)[1]
+        self.assertIsNone(f.ouvrir_l_historique())     # dossier disparu : pas proposee
+        self.assertEqual(len(f.sessions()), 0)
+
+    def test_l_entree_du_menu(self):
+        f = self.fenetre(commande="claude -r")
+        appels = []
+        f.ouvrir_l_historique = lambda: appels.append(1)
+        menu = f.menu_des_dossiers()
+        [action] = [a for a in menu.actions() if a.text() == "Conversations passées…"]
+        action.trigger()
+        self.assertEqual(appels, [1])
+
+
 if __name__ == "__main__":
     unittest.main()
