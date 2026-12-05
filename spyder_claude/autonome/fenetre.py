@@ -53,7 +53,7 @@ from qtpy.QtGui import QPainter
 from qtpy.QtNetwork import QLocalServer, QLocalSocket
 from qtpy.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout,
                             QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy,
-                            QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget)
+                            QTabBar, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from spyder_claude import etat_instances, usage
 from spyder_claude.compteurs import BandeauUsage
@@ -339,6 +339,11 @@ class FenetreClaude(QMainWindow):
     CERCLE_FERMER = "#C0392B"
     ICONES_VOCALES = {"parole": ("mdi.volume-high", "mdi.volume-off", "la synthèse vocale"),
                       "dictee": ("mdi.microphone", "mdi.microphone-off", "la dictée")}
+    #: La revue des changements ([CLA-7] point 1, repris de Claude Desktop) : TortoiseHg,
+    #: deja installe, et non une visionneuse de diff a nous. Le `thg` du systeme d'abord
+    #: (pacman sur CachyOS) ; Commun/scripts/thg.sh, deploye dans ~/.scripts, n'en est que le
+    #: repli : il n'a plus de venv sur CachyOS depuis le 11/08/2026 et le dit en sortant 1.
+    PROGRAMMES_THG = ("thg", "~/.scripts/thg.sh")
 
     def _vue_konsole(self, parent):
         vue = konsole_view.VueKonsole(parent, **self._habillage)
@@ -458,8 +463,9 @@ class FenetreClaude(QMainWindow):
         rangee.setContentsMargins(0, 1, 1, 0)
         rangee.setSpacing(Cellule.MARGE)
         rangee.setAlignment(Qt.AlignTop)
-        # [+][grille][parole][dictee][reduire][agrandir][fermer] (demandes du 11/10/2026).
-        vocaux, de_fenetre = self._fabriquer_boutons_de_titre(coin)
+        # [+][grille][revue][parole][dictee][reduire][agrandir][fermer] (demandes du
+        # 11/10/2026 ; revue : [CLA-7] point 1).
+        revue, vocaux, de_fenetre = self._fabriquer_boutons_de_titre(coin)
         for icone, infobulle, rappel in (
                 ("mdi.plus", "Ouvrir une instance Claude", None),
                 ("mdi.view-grid", "Afficher les instances en mosaïque",
@@ -473,7 +479,7 @@ class FenetreClaude(QMainWindow):
             bouton.setToolTip(infobulle)
             bouton.clicked.connect(lambda checked=False, r=rappel: r())
             rangee.addWidget(bouton)
-        for bouton in vocaux + de_fenetre:
+        for bouton in revue + vocaux + de_fenetre:
             rangee.addWidget(bouton)
         # La feuille de Spyder porte ses QToolButton a 44 x 44 : tous a la taille des
         # boutons de fenetre (11/10/2026 : « les boutons sont 2x trop grands en vue onglets »).
@@ -488,12 +494,12 @@ class FenetreClaude(QMainWindow):
         # il n'y a pas de volet agrandi a rendre. Le bouton de reduction n'est pas pose.
         # Meme rangee que le coin des onglets, dans le meme ordre. Un second jeu : un widget
         # n'a qu'un parent, et la mosaique deplace les siens de cellule en cellule.
-        vocaux, de_fenetre = self._fabriquer_boutons_de_titre(self._mosaique)
-        for bouton in vocaux + de_fenetre:
+        revue, vocaux, de_fenetre = self._fabriquer_boutons_de_titre(self._mosaique)
+        for bouton in revue + vocaux + de_fenetre:
             bouton.hide()
         self._mosaique._boutons_de_titre = (
             self._mosaique._bouton_nouveau, self._mosaique._bouton_disposition,
-            *vocaux, *de_fenetre)
+            *revue, *vocaux, *de_fenetre)
         self._mosaique._bouton_reduire.hide()
         # Tout en haut, a la meme hauteur : « + » et grille perdent leurs 44 x 44 pour la
         # taille des autres, et l'onglet de cellule monte sans bandeau au-dessus de lui
@@ -990,10 +996,18 @@ class FenetreClaude(QMainWindow):
     # ------------------------------------------------------------------ titre de fenetre
 
     def _fabriquer_boutons_de_titre(self, parent):
-        """([parole][dictee], [reduire][agrandir][fermer]) pour `parent` (le coin des onglets
-        ou la mosaique) : [+][grille] a gauche, puis les interrupteurs vocaux, les boutons
-        de fenetre a droite de tout (demandes du 11/10/2026). Sans spyder_window_controls, la barre de
-        titre du systeme est gardee, et la seconde liste est vide."""
+        """([revue], [parole][dictee], [reduire][agrandir][fermer]) pour `parent` (le coin des
+        onglets ou la mosaique) : [+][grille] a gauche, puis la revue des changements, les
+        interrupteurs vocaux, les boutons de fenetre a droite de tout (demandes du 11/10/2026).
+        Sans spyder_window_controls, la barre de titre du systeme est gardee, et la derniere
+        liste est vide."""
+        revue = QToolButton(parent)
+        revue.setIcon(self._icone("mdi.source-commit"))
+        revue.setAutoRaise(True)
+        # Sans focus : en mosaique, c'est la vue qui a le clavier qui designe la session.
+        revue.setFocusPolicy(Qt.NoFocus)
+        revue.setToolTip("Revoir les changements de cette session (TortoiseHg)")
+        revue.clicked.connect(lambda *_ignore, b=revue: self.revoir_les_changements(b))
         vocaux, de_fenetre = [], []
         if ResizeGrips is not None:
             de_fenetre = [
@@ -1009,7 +1023,75 @@ class FenetreClaude(QMainWindow):
             bouton.clicked.connect(lambda *_ignore, m=moitie: self.basculer_vocal(m))
             self._boutons_vocaux[moitie].append(bouton)
             vocaux.append(bouton)
-        return vocaux, de_fenetre
+        return [revue], vocaux, de_fenetre
+
+    # ------------------------------------------------------------------ revue des changements
+
+    def vue_courante(self):
+        """La session que designe l'interface : l'onglet courant ; en mosaique, la vue qui a
+        le clavier (`self.focusWidget()`, comme `_repartir_les_cadres`), None sans elle."""
+        if not self._en_mosaique:
+            return self._vue_a(self._onglets.currentIndex())
+        actif = self.focusWidget()
+        for vue in self._vues:
+            if actif is not None and (vue is actif or vue.isAncestorOf(actif)):
+                return vue
+        return None
+
+    @staticmethod
+    def depot_mercurial(dossier):
+        """La racine du depot Mercurial qui contient `dossier` (lui ou un parent), ou None."""
+        if not dossier:
+            return None
+        courant = os.path.abspath(dossier)
+        while True:
+            if os.path.isdir(os.path.join(courant, ".hg")):
+                return courant
+            parent = os.path.dirname(courant)
+            if parent == courant:
+                return None
+            courant = parent
+
+    def programme_thg(self):
+        """Le premier de PROGRAMMES_THG qui existe. Les shims de pyenv sont ecartes : le dock
+        tourne sous PYENV_VERSION=SmartPythonEditor, ou un shim `thg` (venv TortoiseHg
+        d'UbuntuStudio) repondrait « command not found » au lieu de lancer quoi que ce soit."""
+        chemin = os.pathsep.join(entree for entree in os.environ.get("PATH", "").split(os.pathsep)
+                                 if not entree.rstrip("/").endswith("/shims"))
+        for programme in self.PROGRAMMES_THG:
+            # Un chemin (« ~/.scripts/thg.sh ») est pris tel quel par `which`, s'il est executable.
+            trouve = shutil.which(os.path.expanduser(programme), path=chemin)
+            if trouve:
+                return trouve
+        return None
+
+    def revoir_les_changements(self, ancre=None):
+        """Le bouton de revue : `thg commit` sur le depot de la session courante, detache
+        (il survit au dock). Rend le depot ouvert, ou le motif du refus, montre en infobulle
+        sous `ancre` : sans session, hors d'un depot Mercurial, sans TortoiseHg."""
+        vue = self.vue_courante()
+        dossier = self._dossiers.get(vue) if vue is not None else None
+        depot = self.depot_mercurial(dossier)
+        programme = self.programme_thg()
+        if vue is None:
+            refus = "Aucune session désignée : cliquez d'abord dans un terminal."
+        elif depot is None:
+            refus = "Pas de dépôt Mercurial dans %s ni au-dessus." % dossier
+        elif programme is None:
+            refus = "TortoiseHg introuvable (ni thg, ni ~/.scripts/thg.sh)."
+        else:
+            lance = self._demarrer_detache(programme, ["-R", depot, "commit"], depot)
+            if lance[0] if isinstance(lance, tuple) else lance:   # PySide6 : (ok, pid)
+                return depot
+            refus = "Impossible de lancer %s." % programme
+        if ancre is not None:
+            QToolTip.showText(ancre.mapToGlobal(ancre.rect().bottomLeft()), refus, ancre)
+        return refus
+
+    @staticmethod
+    def _demarrer_detache(programme, arguments, dossier):
+        """QProcess.startDetached ; le banc le remplace, pour ne jamais ouvrir TortoiseHg."""
+        return QProcess.startDetached(programme, arguments, dossier)
 
     def _couleurs_de_fenetre(self):
         """(glyphe, rond de survol) : ICON_1 et COLOR_BACKGROUND_5, ceux que

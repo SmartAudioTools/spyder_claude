@@ -1113,9 +1113,10 @@ class TestTitre(Banc):
         self.assertTrue(f.windowFlags() & Qt.FramelessWindowHint)
         self.assertEqual(self.rangee(f)[:2], ["Ouvrir une instance Claude",
                                               "Afficher les instances en mosaïque"])
-        self.assertIn("synthèse vocale", self.rangee(f)[2])
-        self.assertIn("dictée", self.rangee(f)[3])
-        self.assertEqual(self.rangee(f)[4:], ["Réduire", "Agrandir / restaurer", "Fermer"])
+        self.assertIn("TortoiseHg", self.rangee(f)[2])
+        self.assertIn("synthèse vocale", self.rangee(f)[3])
+        self.assertIn("dictée", self.rangee(f)[4])
+        self.assertEqual(self.rangee(f)[5:], ["Réduire", "Agrandir / restaurer", "Fermer"])
         mosaique = f._mosaique._boutons_de_titre
         self.assertEqual(mosaique[:2], (f._mosaique._bouton_nouveau,
                                         f._mosaique._bouton_disposition))
@@ -1350,6 +1351,100 @@ class TestDemandesDesSessions(Banc):
         self.assertEqual(etat_instances.reponse_du_dock("d2"), "refus session_id vide")
         self.assertTrue(etat_instances.reponse_du_dock("d3").endswith("deja ouverte dans ce dock"))
         self.assertEqual(len(f.sessions()), avant)
+
+
+class TestRevueDesChangements(Banc):
+    """[CLA-7] point 1 : le bouton de revue ouvre `thg commit` sur le depot de la session
+    courante. TortoiseHg n'est JAMAIS lance : `_demarrer_detache` est remplace."""
+
+    def setUp(self):
+        super().setUp()
+        self.lancements = []
+        self.lance = (True, 4242)   # PySide6 : startDetached rend (ok, pid)
+        self.depot = os.path.join(self.temporaire, "depot")
+        os.makedirs(os.path.join(self.depot, ".hg"))
+        os.makedirs(os.path.join(self.depot, "sous", "dossier"))
+        self.hors = os.path.join(self.temporaire, "hors")
+        os.makedirs(self.hors)
+        self.thg = os.path.join(self.temporaire, "bin", "thg")
+        os.makedirs(os.path.dirname(self.thg))
+        with open(self.thg, "w") as script:
+            script.write("#!/bin/sh\n")
+        os.chmod(self.thg, 0o755)
+
+    def fenetre(self, **valeurs):
+        f = super().fenetre(**valeurs)
+        f._demarrer_detache = lambda *arguments: self.lancements.append(arguments) or self.lance
+        f.PROGRAMMES_THG = (self.thg,)
+        return f
+
+    def test_onglet_courant_dans_un_sous_dossier_du_depot(self):
+        f = self.fenetre()
+        f.ouvrir_session(self.hors)
+        f.ouvrir_session(os.path.join(self.depot, "sous", "dossier"))
+        f._onglets.setCurrentIndex(1)
+        self.assertEqual(f.revoir_les_changements(), self.depot)
+        self.assertEqual(self.lancements, [(self.thg, ["-R", self.depot, "commit"], self.depot)])
+
+    def test_lancement_en_echec_est_dit(self):
+        self.lance = (False, 0)
+        f = self.fenetre()
+        f.ouvrir_session(os.path.join(self.depot, "sous", "dossier"))
+        self.assertTrue(f.revoir_les_changements().startswith("Impossible de lancer"))
+
+    def test_hors_depot_refuse_sans_lancer(self):
+        f = self.fenetre()
+        f.ouvrir_session(self.depot)
+        f.ouvrir_session(self.hors)
+        f._onglets.setCurrentIndex(1)
+        self.assertIn("Pas de dépôt Mercurial", f.revoir_les_changements())
+        self.assertEqual(self.lancements, [])
+
+    def test_sans_tortoisehg_refuse(self):
+        f = self.fenetre()
+        f.PROGRAMMES_THG = (os.path.join(self.temporaire, "absent"),)
+        f.ouvrir_session(self.depot)
+        self.assertIn("TortoiseHg introuvable", f.revoir_les_changements())
+        self.assertEqual(self.lancements, [])
+
+    def test_en_mosaique_la_vue_qui_a_le_clavier(self):
+        f = self.fenetre()
+        f.show()
+        a = f.ouvrir_session(self.hors)
+        b = f.ouvrir_session(self.depot)
+        f.basculer_mosaique(True)
+        APP.processEvents()
+        a.setFocus()
+        APP.processEvents()
+        self.assertIs(f.vue_courante(), a)
+        self.assertIn("Pas de dépôt", f.revoir_les_changements())
+        b.setFocus()
+        APP.processEvents()
+        self.assertEqual(f.revoir_les_changements(), self.depot)
+        self.assertEqual(len(self.lancements), 1)
+
+    def test_le_bouton_de_la_rangee_declenche_la_revue(self):
+        f = self.fenetre()
+        f.ouvrir_session(self.depot)
+        coin = f._onglets.cornerWidget(Qt.TopRightCorner).layout()
+        bouton = coin.itemAt(2).widget()
+        bouton.click()
+        self.assertEqual(len(self.lancements), 1)
+
+    def test_les_shims_de_pyenv_sont_ecartes(self):
+        f = super().fenetre()
+        shims = os.path.join(self.temporaire, ".pyenv", "shims")
+        os.makedirs(shims)
+        shutil.copy(self.thg, os.path.join(shims, "thg"))
+        chemin = os.environ.get("PATH", "")
+        os.environ["PATH"] = shims
+        try:
+            f.PROGRAMMES_THG = ("thg",)
+            self.assertIsNone(f.programme_thg())
+            os.environ["PATH"] = shims + os.pathsep + os.path.dirname(self.thg)
+            self.assertEqual(f.programme_thg(), self.thg)
+        finally:
+            os.environ["PATH"] = chemin
 
 
 if __name__ == "__main__":
