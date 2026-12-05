@@ -56,7 +56,7 @@ from qtpy.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect, Q
                             QTabBar, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from spyder_claude import etat_instances, usage
-from spyder_claude.autonome import historique
+from spyder_claude.autonome import apercu, historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
@@ -395,6 +395,7 @@ class FenetreClaude(QMainWindow):
         self._identifiants_fermes = set()
         self._etats = {}
         self._etats_osc = {}
+        self._apercu = None         # le volet d'apercu, cree au premier usage ([CLA-7] point 5)
         self._notifications = {}    # vue -> identifiant de sa bulle « en attente » (notify-send)
         self._dernieres_vitesses = {}
         self._lisseur = usage.Lisseur()
@@ -701,6 +702,26 @@ class FenetreClaude(QMainWindow):
         else:
             menu.exec_(self.cursor().pos())
         menu.deleteLater()
+
+    def ouvrir_un_apercu(self, chemin=None):
+        """[CLA-7] point 5 : une page du disque dans le volet d'apercu (module `apercu`), qui
+        la recharge a chaque ecriture. Sans `chemin`, choisie dans le dossier de la session
+        courante. Rend le chemin montre, ou None."""
+        if chemin is None:
+            vue = self.vue_courante()
+            depart = self._dossiers.get(vue) if vue is not None else self._dossier
+            chemin = self._choisir_une_page(depart or self._dossier)
+        if not chemin:
+            return None
+        if self._apercu is None:
+            self._apercu = apercu.Apercu()
+        self._apercu.montrer(chemin)
+        return self._apercu.chemin
+
+    def _choisir_une_page(self, dossier):
+        """QFileDialog ; le banc le remplace."""
+        return QFileDialog.getOpenFileName(self, "Page à prévisualiser", dossier,
+                                           apercu.FILTRE)[0]
 
     def ouvrir_l_historique(self):
         """[CLA-7] point 3 : les conversations de tous les dossiers, avec recherche ; la
@@ -1031,6 +1052,12 @@ class FenetreClaude(QMainWindow):
         revue.setFocusPolicy(Qt.NoFocus)
         revue.setToolTip("Revoir les changements de cette session (TortoiseHg)")
         revue.clicked.connect(lambda *_ignore, b=revue: self.revoir_les_changements(b))
+        page = QToolButton(parent)
+        page.setIcon(self._icone("mdi.web"))
+        page.setAutoRaise(True)
+        page.setFocusPolicy(Qt.NoFocus)
+        page.setToolTip("Aperçu d'une page locale, rechargée à chaque modification")
+        page.clicked.connect(lambda *_ignore: self.ouvrir_un_apercu())
         vocaux, de_fenetre = [], []
         if ResizeGrips is not None:
             de_fenetre = [
@@ -1046,7 +1073,7 @@ class FenetreClaude(QMainWindow):
             bouton.clicked.connect(lambda *_ignore, m=moitie: self.basculer_vocal(m))
             self._boutons_vocaux[moitie].append(bouton)
             vocaux.append(bouton)
-        return [revue], vocaux, de_fenetre
+        return [revue, page], vocaux, de_fenetre
 
     # ------------------------------------------------------------------ revue des changements
 
@@ -1582,6 +1609,10 @@ class FenetreClaude(QMainWindow):
         d'avant la fermeture, c'est elle qui sera reprise (cf. main_widget.on_close)."""
         self._minuteur.stop()
         self._en_fermeture = True
+        if self._apercu is not None:     # fenetre sans parent : elle survivrait au dock
+            self._apercu.close()
+            self._apercu.deleteLater()
+            self._apercu = None
         self._reglages.setValue("geometrie", self.saveGeometry())
         self._reglages.sync()
         for vue in list(self._vues):

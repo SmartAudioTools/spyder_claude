@@ -1114,9 +1114,10 @@ class TestTitre(Banc):
         self.assertEqual(self.rangee(f)[:2], ["Ouvrir une instance Claude",
                                               "Afficher les instances en mosaïque"])
         self.assertIn("TortoiseHg", self.rangee(f)[2])
-        self.assertIn("synthèse vocale", self.rangee(f)[3])
-        self.assertIn("dictée", self.rangee(f)[4])
-        self.assertEqual(self.rangee(f)[5:], ["Réduire", "Agrandir / restaurer", "Fermer"])
+        self.assertIn("Aperçu", self.rangee(f)[3])
+        self.assertIn("synthèse vocale", self.rangee(f)[4])
+        self.assertIn("dictée", self.rangee(f)[5])
+        self.assertEqual(self.rangee(f)[6:], ["Réduire", "Agrandir / restaurer", "Fermer"])
         mosaique = f._mosaique._boutons_de_titre
         self.assertEqual(mosaique[:2], (f._mosaique._bouton_nouveau,
                                         f._mosaique._bouton_disposition))
@@ -1615,6 +1616,79 @@ class TestHistoriqueDesConversations(Banc):
         [action] = [a for a in menu.actions() if a.text() == "Conversations passées…"]
         action.trigger()
         self.assertEqual(appels, [1])
+
+
+class TestApercu(Banc):
+    """[CLA-7] point 5 : volet d'apercu. QtWebEngine n'est JAMAIS charge : fausse vue."""
+
+    def setUp(self):
+        super().setUp()
+        from spyder_claude.autonome import apercu
+        from qtpy.QtWidgets import QWidget
+        self.vues = []
+
+        def fabrique(parent):
+            vue = QWidget(parent)
+            vue.urls = []
+            vue.setUrl = lambda url, v=vue: v.urls.append(url.toLocalFile())
+            vue.reload = lambda v=vue: v.urls.append("rechargee")
+            self.vues.append(vue)
+            return vue
+        ancienne = apercu.fabriquer_vue
+        apercu.fabriquer_vue = fabrique
+        self.addCleanup(setattr, apercu, "fabriquer_vue", ancienne)
+        self.page = os.path.join(self.temporaire, "page.html")
+        with open(self.page, "w") as fichier:
+            fichier.write("<p>un</p>")
+
+    def test_choix_dans_le_dossier_de_la_session_et_volet_unique(self):
+        f = self.fenetre()
+        f._dossiers[f.ouvrir_session()] = self.temporaire
+        departs = []
+        f._choisir_une_page = lambda dossier: departs.append(dossier) or self.page
+        self.assertEqual(f.ouvrir_un_apercu(), self.page)
+        self.assertEqual(departs, [self.temporaire])
+        self.assertEqual(f.ouvrir_un_apercu(self.page), self.page)
+        self.assertEqual(len(self.vues), 1)
+        self.assertEqual(self.vues[0].urls, [self.page, self.page])
+        f._choisir_une_page = lambda dossier: ""
+        self.assertIsNone(f.ouvrir_un_apercu())
+        f.close()
+        self.assertIsNone(f._apercu)       # ferme avec le dock
+
+    def attendre(self, urls, nombre):
+        from qtpy.QtCore import QCoreApplication
+        fin = time.monotonic() + 3
+        while len(urls) < nombre and time.monotonic() < fin:
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
+
+    def test_rechargement_a_l_ecriture_et_au_renommage(self):
+        f = self.fenetre()
+        f.ouvrir_un_apercu(self.page)
+        self.addCleanup(f.close)
+        f._apercu._minuterie.setInterval(10)
+        urls = self.vues[0].urls
+        with open(self.page, "w") as fichier:
+            fichier.write("<p>deux</p>")
+        self.attendre(urls, 2)
+        self.assertEqual(urls, [self.page, "rechargee"])
+        # Enregistrement par renommage, fichier ABSENT au moment du rechargement : la page
+        # reste, puis le retour du fichier (signale par le dossier) recharge et re-surveille.
+        os.rename(self.page, self.page + ".ancien")
+        self.attendre(urls, 3)     # rien ne doit venir : on attend pour rien, 3 s au plus
+        self.assertEqual(urls, [self.page, "rechargee"])
+        with open(self.page + ".tmp", "w") as fichier:
+            fichier.write("<p>trois</p>")
+        os.rename(self.page + ".tmp", self.page)
+        self.attendre(urls, 3)
+        self.assertEqual(urls[-1], "rechargee")
+        self.assertIn(self.page, f._apercu._surveillance.files())
+        n = len(urls)
+        with open(self.page, "w") as fichier:
+            fichier.write("<p>quatre</p>")
+        self.attendre(urls, n + 1)
+        self.assertGreater(len(urls), n)
 
 
 if __name__ == "__main__":
