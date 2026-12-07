@@ -1115,7 +1115,7 @@ class TestTitre(Banc):
                                               "Afficher les instances en mosaïque"])
         self.assertIn("TortoiseHg", self.rangee(f)[2])
         self.assertIn("Aperçu", self.rangee(f)[3])
-        self.assertIn("synthèse vocale", self.rangee(f)[4])
+        self.assertTrue(self.rangee(f)[4].startswith(("Son :", "Silence total")))   # [CLA-21]
         self.assertIn("dictée", self.rangee(f)[5])
         self.assertEqual(self.rangee(f)[6:], ["Réduire", "Agrandir / restaurer", "Fermer"])
         mosaique = f._mosaique._boutons_de_titre
@@ -1164,13 +1164,18 @@ class TestTitre(Banc):
 
     def test_etat_vocal_lu_dans_le_registre(self):
         f = self.fenetre()
-        self.assertEqual(f.etat_vocal(), {"parole": False, "dictee": False})
+        self.assertEqual(f.etat_vocal(), {"parole": "cloche", "dictee": False})
         self.temoin("voix-active")
+        self.assertEqual(f.etat_vocal(), {"parole": "voix", "dictee": True})
         self.temoin("parole-coupee")
-        self.assertEqual(f.etat_vocal(), {"parole": False, "dictee": True})
+        self.assertEqual(f.etat_vocal(), {"parole": "cloche", "dictee": True})
         f.relire_le_registre()
-        self.assertIn("Rallumer", f._boutons_vocaux["parole"][0].toolTip())
+        self.assertIn("bips seuls", f._boutons_vocaux["parole"][0].toolTip())
         self.assertIn("Couper", f._boutons_vocaux["dictee"][1].toolTip())
+        self.temoin("sons-coupes")
+        self.assertEqual(f.etat_vocal()["parole"], "muet")
+        f.relire_le_registre()
+        self.assertIn("Silence total", f._boutons_vocaux["parole"][0].toolTip())
 
     def test_les_boutons_appellent_claude_voix(self):
         f = self.fenetre()
@@ -1181,7 +1186,7 @@ class TestTitre(Banc):
             if len(self.lignes_appelees()) == 2:
                 break
             time.sleep(0.01)
-        self.assertEqual(sorted(self.lignes_appelees()), ["--dictee off", "--parole off"])
+        self.assertEqual(sorted(self.lignes_appelees()), ["--dictee off", "--son-mode bascule"])
 
     def lignes_appelees(self):
         try:

@@ -31,8 +31,8 @@ Ce qui DIFFERE du panneau, et pourquoi :
     poignees de la mosaique ;
   - pas de barre de titre, comme SmartPythonEditor (demande du 11/10/2026) : ses boutons
     de fenetre et ses poignees (spyder_window_controls) a droite du coin des onglets, apres
-    [+][grille] et les interrupteurs de parole et de dictee, independants (cf.
-    `basculer_vocal`) ;
+    [+][grille], le bouton son (son / silence total, icone voix, cloche ou haut-parleur
+    barre) et l'interrupteur de dictee, independants (cf. `basculer_vocal`) ;
   - la liste des sessions s'ecrit en JSON dans le QSettings : une liste de listes ne
     survit pas telle quelle a un fichier INI.
 """
@@ -338,8 +338,18 @@ class FenetreClaude(QMainWindow):
         " margin: 0px; padding: 0px; }"
         "QToolButton:hover, QToolButton:pressed { background: transparent; border: none; }")
     CERCLE_FERMER = "#C0392B"
-    ICONES_VOCALES = {"parole": ("mdi.volume-high", "mdi.volume-off", "la synthèse vocale"),
-                      "dictee": ("mdi.microphone", "mdi.microphone-off", "la dictée")}
+    ICONES_VOCALES = {"dictee": ("mdi.microphone", "mdi.microphone-off", "la dictée")}
+    #: Le bouton son, a trois icones sur le meme emplacement ([CLA-21], le professeur, 07/12/2026 :
+    #: « il faudrait 3 icones : hp barré, voix, cloche », puis « en fait ça doit basculer de pas de
+    #: son et son , et le meta + m bascule de cloch à voix »). Un clic : son <-> silence ;
+    #: voix <-> cloche reste a Meta+M (claude-voix.sh --bascule).
+    ICONES_SON = {
+        "voix": ("mdi.volume-high", "Son : voix (Claude lit ses messages, sans bips).\n"
+                 "Clic : silence total. Meta+M : bips à la place de la voix."),
+        "cloche": ("mdi.bell-ring", "Son : bips seuls (pas de voix).\n"
+                   "Clic : silence total. Meta+M : voix à la place des bips."),
+        "muet": ("mdi.volume-off", "Silence total : ni voix ni bips.\n"
+                 "Clic : rétablir le son.")}
     #: La revue des changements ([CLA-7] point 1, repris de Claude Desktop) : TortoiseHg,
     #: deja installe, et non une visionneuse de diff a nous. Le `thg` du systeme d'abord
     #: (pacman sur CachyOS) ; Commun/scripts/thg.sh, deploye dans ~/.scripts, n'en est que le
@@ -1201,18 +1211,30 @@ class FenetreClaude(QMainWindow):
 
     @staticmethod
     def etat_vocal():
-        """{"parole": bool, "dictee": bool}, lu dans le registre partage. voix-active est
-        l'interrupteur maitre de claude-voix.sh ; chaque moitie s'y coupe par un temoin a
-        part (`--parole off` -> parole-coupee), cf. son mode --parole|--dictee."""
+        """{"parole": "voix"|"cloche"|"muet", "dictee": bool}, lu dans le registre partage.
+        voix-active est l'interrupteur maitre de claude-voix.sh ; chaque moitie s'y coupe par
+        un temoin a part (`--dictee off` -> dictee-coupee), sons-coupes est le silence total.
+        ⚠ L'etat sonore est le MEME calcul que mode_son() de claude-voix.sh, refait ici parce
+        que ce sondage tourne toutes les 500 ms (un fork de bash a ce rythme est exclu) ;
+        test_claude_dock.sh compare les deux sur les 8 combinaisons. Changer l'un = l'autre."""
         dossier = etat_instances.dossier_etat()
-        actif = os.path.exists(os.path.join(dossier, "voix-active"))
-        return {moitie: actif and not os.path.exists(
-            os.path.join(dossier, moitie + "-coupee")) for moitie in ("parole", "dictee")}
+        present = lambda nom: os.path.exists(os.path.join(dossier, nom))
+        actif = present("voix-active")
+        if present("sons-coupes"):
+            son = "muet"
+        elif actif and not present("parole-coupee"):
+            son = "voix"
+        else:
+            son = "cloche"
+        return {"parole": son, "dictee": actif and not present("dictee-coupee")}
 
     def basculer_vocal(self, moitie):
-        """Allume ou coupe la seule parole, ou la seule dictee. Par claude-voix.sh, jamais en
+        """Bascule le son (son <-> silence total), ou allume / coupe la seule dictee. Par claude-voix.sh, jamais en
         ecrivant le registre ici : couper doit aussi faire taire la voix en cours ou fermer
         le micro, et tous les autres lecteurs du registre passent deja par lui."""
+        if moitie == "parole":   # le bouton son : son <-> silence total
+            QProcess.startDetached(self._script_voix, ["--son-mode", "bascule"])
+            return
         allume = self.etat_vocal()[moitie]
         QProcess.startDetached(self._script_voix,
                                ["--" + moitie, "off" if allume else "on"])
@@ -1222,6 +1244,10 @@ class FenetreClaude(QMainWindow):
         if etat == self._etat_vocal:
             return
         self._etat_vocal = etat
+        nom_icone, infobulle = self.ICONES_SON[etat["parole"]]
+        for bouton in self._boutons_vocaux["parole"]:
+            bouton.setIcon(self._icone(nom_icone))
+            bouton.setToolTip(infobulle)
         for moitie, (allumee, coupee, nom) in self.ICONES_VOCALES.items():
             icone = self._icone(allumee if etat[moitie] else coupee)
             infobulle = ("Couper " if etat[moitie] else "Rallumer ") + nom
