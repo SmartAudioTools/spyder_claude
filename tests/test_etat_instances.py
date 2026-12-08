@@ -53,6 +53,65 @@ class BaseRegistre(unittest.TestCase):
             fichier.write("CW_SESSION=%s\n" % session)
 
 
+#: Un PID qui n'existe pas (au-dela de pid_max) : un lecteur de voix mort.
+PID_MORT = 2 ** 22 + 7
+
+
+class TestSaisieEtParole(BaseRegistre):
+    """[CLA-28] : le temoin saisie.inst (contrat w102/contrat_saisie.md) et la voix."""
+
+    def chemin(self):
+        return os.path.join(self.registre, etat_instances.FICHIER_SAISIE)
+
+    def test_posee_puis_retiree(self):
+        self.assertIsNone(etat_instances.saisie_en_cours())
+        self.assertTrue(etat_instances.poser_saisie(4321))
+        with open(self.chemin()) as fichier:
+            self.assertEqual(fichier.read(), "4321\n")
+        self.assertEqual(etat_instances.saisie_en_cours(), 4321)
+        self.assertTrue(etat_instances.retirer_saisie(4321))
+        self.assertIsNone(etat_instances.saisie_en_cours())
+
+    def test_rafraichie_au_plus_une_fois_par_seconde(self):
+        t = os.stat(self.registre).st_mtime + 100
+        self.assertTrue(etat_instances.poser_saisie(1, maintenant=t))
+        os.utime(self.chemin(), (t, t))
+        self.assertFalse(etat_instances.poser_saisie(1, maintenant=t + 0.5))
+        self.assertTrue(etat_instances.poser_saisie(1, maintenant=t + 1.5))
+        # Une autre instance reprend le micro tout de suite, sans attendre la seconde.
+        os.utime(self.chemin(), (t, t))
+        self.assertTrue(etat_instances.poser_saisie(2, maintenant=t + 0.1))
+
+    def test_perimee_45_s_apres_la_derniere_touche(self):
+        etat_instances.poser_saisie(7)
+        t = os.stat(self.chemin()).st_mtime
+        self.assertEqual(etat_instances.saisie_en_cours(maintenant=t + 44), 7)
+        self.assertIsNone(etat_instances.saisie_en_cours(maintenant=t + 45))
+
+    def test_on_ne_retire_pas_le_temoin_d_une_autre_instance(self):
+        etat_instances.poser_saisie(8)
+        self.assertFalse(etat_instances.retirer_saisie(9))
+        self.assertEqual(etat_instances.saisie_en_cours(), 8)
+
+    def ecrire_voix(self, lecteur, pour):
+        for nom, valeur in (("voix.pid", lecteur), ("voix.pour", pour)):
+            with open(os.path.join(self.registre, nom), "w") as fichier:
+                fichier.write("%s\n" % valeur)
+
+    def test_onglet_qui_parle(self):
+        self.ecrire_instance(os.getpid(), "busy", "onglet-a")
+        self.assertIsNone(etat_instances.onglet_qui_parle())
+        self.ecrire_voix(os.getpid(), os.getpid())
+        self.assertEqual(etat_instances.onglet_qui_parle(), "onglet-a")
+        self.assertEqual(etat_instances.pid_de_l_onglet("onglet-a"), os.getpid())
+        self.assertIsNone(etat_instances.pid_de_l_onglet("inconnu"))
+
+    def test_voix_finie_personne_ne_parle(self):
+        self.ecrire_instance(os.getpid(), "busy", "onglet-a")
+        self.ecrire_voix(PID_MORT, os.getpid())
+        self.assertIsNone(etat_instances.onglet_qui_parle())
+
+
 class TestLectureDuRegistre(BaseRegistre):
 
     def test_une_instance_de_panneau_est_lue(self):

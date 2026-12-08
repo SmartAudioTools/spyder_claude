@@ -212,6 +212,104 @@ def deposer_demande_de_focus(identifiant, dossier=None):
     os.replace(provisoire, os.path.join(dossier, FICHIER_FOCUS))
 
 
+# ---------------------------------------------------------------------------------------
+# SAISIE = MICRO PRIS ([CLA-28], le professeur, 08/12/2026 : « le fait d'ecrire doit etre
+# considere comme une prise micro, les autres sessions attendent qu'on ait valide le message
+# avant de nous parler, car je suis incapable d'ecrire en ecoutant une voix qui est sur un
+# autre sujet »). Contrat complet : SmartOS_essais/equipe/w102/contrat_saisie.md.
+# Le dock pose le temoin, claude-voix.sh le lit comme un micro ouvert (bloc_occupant_pour).
+# ---------------------------------------------------------------------------------------
+
+#: Une ligne, le PID de l'instance dont l'onglet recoit la frappe. Le mtime date la
+#: derniere touche (rafraichi au plus une fois par seconde).
+FICHIER_SAISIE = "saisie.inst"
+#: Au-dela, le temoin est perime : une ligne abandonnee ne bloque pas la voix plus longtemps.
+SAISIE_MAX = 45
+#: Rafraichissement du mtime au plus une fois par seconde : une touche = un stat, pas une ecriture.
+SAISIE_RAFRAICHIR = 1.0
+#: Ecrits par claude-voix.sh : le lecteur qui parle (preuve de vie) et l'instance pour qui.
+FICHIER_VOIX_PID = "voix.pid"
+FICHIER_VOIX_POUR = "voix.pour"
+
+
+def poser_saisie(pid, dossier=None, maintenant=None):
+    """Pose ou rafraichit le temoin de saisie pour l'instance `pid`. Rend True s'il a ecrit."""
+    dossier = dossier or dossier_etat()
+    chemin = os.path.join(dossier, FICHIER_SAISIE)
+    maintenant = time.time() if maintenant is None else maintenant
+    try:
+        with open(chemin, "r", encoding="utf-8", errors="replace") as fichier:
+            meme = fichier.read().strip() == str(pid)
+        if meme and maintenant - os.stat(chemin).st_mtime < SAISIE_RAFRAICHIR:
+            return False
+    except OSError:
+        pass
+    try:
+        provisoire = "%s.%d" % (chemin, os.getpid())
+        with open(provisoire, "w", encoding="utf-8") as fichier:
+            fichier.write("%s\n" % pid)
+        os.replace(provisoire, chemin)
+    except OSError:
+        return False
+    return True
+
+
+def retirer_saisie(pid, dossier=None):
+    """Retire le temoin s'il porte encore `pid` (une autre fenetre a pu le reprendre)."""
+    dossier = dossier or dossier_etat()
+    chemin = os.path.join(dossier, FICHIER_SAISIE)
+    try:
+        with open(chemin, "r", encoding="utf-8", errors="replace") as fichier:
+            if fichier.read().strip() != str(pid):
+                return False
+        os.unlink(chemin)
+    except OSError:
+        return False
+    return True
+
+
+def saisie_en_cours(dossier=None, maintenant=None):
+    """Le PID (int) de l'instance dont une saisie est en cours, ou None (absent ou perime)."""
+    dossier = dossier or dossier_etat()
+    chemin = os.path.join(dossier, FICHIER_SAISIE)
+    maintenant = time.time() if maintenant is None else maintenant
+    try:
+        if maintenant - os.stat(chemin).st_mtime >= SAISIE_MAX:
+            return None
+        with open(chemin, "r", encoding="utf-8", errors="replace") as fichier:
+            return int(fichier.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def onglet_qui_parle(dossier=None):
+    """L'identifiant d'onglet de l'instance dont la voix parle en ce moment, ou None.
+
+    Meme preuve que `claude-voix.sh --occupe` (raison « parle ») : voix.pid vivant, et
+    voix.pour = PID de l'instance ; le PID se traduit en onglet par son inst-<pid>.
+    """
+    dossier = dossier or dossier_etat()
+    try:
+        with open(os.path.join(dossier, FICHIER_VOIX_PID), encoding="utf-8") as fichier:
+            lecteur = int(fichier.read().strip())
+        with open(os.path.join(dossier, FICHIER_VOIX_POUR), encoding="utf-8") as fichier:
+            pour = int(fichier.read().strip())
+    except (OSError, ValueError):
+        return None
+    if not _vivant(lecteur):
+        return None
+    for identifiant, donnees in lire_instances(dossier).items():
+        if donnees["pid"] == pour:
+            return identifiant
+    return None
+
+
+def pid_de_l_onglet(identifiant, dossier=None):
+    """Le PID de l'instance Claude qui tourne dans l'onglet `identifiant`, ou None."""
+    donnees = lire_instances(dossier).get(identifiant)
+    return donnees["pid"] if donnees else None
+
+
 #: Prefixe des dictees deposees pour un onglet du panneau, ecrites par claude-dictee.sh
 #: (compte isole) quand la session porte SPYDER_CLAUDE_PANE — hors du motif `injecter-*` de
 #: claude_injection.sh, qui ne sait atteindre que des onglets Konsole et supprimait la dictee

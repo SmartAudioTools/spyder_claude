@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""Temoin de saisie : taper dans une session, c'est prendre le micro ([CLA-28]).
+
+Le professeur, 08/12/2026 : « le fait d'ecrire doit etre considere comme une prise micro,
+les autres sessions attendent qu'on ait valide le message avant de nous parler, car je suis
+incapable d'ecrire en ecoutant une voix qui est sur un autre sujet ». Et : « une fois que
+j'ai fait le enter, le focus part sur la session qui commence a me parler juste apres ».
+
+Ce filtre d'evenements, pose sur chaque vue comme BarreDefilementEmulee, tient le temoin
+`saisie.inst` du registre (etat_instances.poser_saisie / retirer_saisie) :
+  - une touche IMPRIMABLE (sans Ctrl ni Alt) le pose ou le rafraichit ;
+  - Entree (sans Maj), Echap, Ctrl+C le retirent : le message est valide ou abandonne ;
+  - la perte du clavier par l'onglet le retire aussi (changement d'onglet, clic dans une
+    autre session), SAUF le passage a une autre application : la ligne tapee attend.
+claude-voix.sh met alors toute parole en file (contrat : SmartOS_essais/equipe/w102/
+contrat_saisie.md), et le panneau ne deplace plus le clavier tant que le temoin vit.
+
+Ce que ce temoin attrape a tort : une ligne effacee au retour arriere, ou laissee la sans
+Entree, garde le micro jusqu'a SAISIE_MAX (45 s) apres la derniere touche.
+"""
+
+import time
+
+from qtpy.QtCore import QEvent, QObject, Qt, QTimer
+from qtpy.QtWidgets import QApplication
+
+from spyder_claude import etat_instances
+
+#: Les touches qui closent une saisie : validee (Entree) ou abandonnee (Echap, Ctrl+C).
+_TOUCHES_ENTREE = (Qt.Key_Return, Qt.Key_Enter)
+#: Perte du clavier qui NE close PAS la saisie : la fenetre passe derriere une autre
+#: application, ou un menu surgit ; la ligne tapee est toujours la, en attente.
+_RAISONS_SANS_FIN = (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason)
+
+
+def touche_ouvre_la_saisie(touche, modificateurs, texte):
+    """Une touche qui ecrit un caractere dans la ligne de saisie."""
+    if modificateurs & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+        return False
+    return bool(texte) and texte.isprintable()
+
+
+def touche_close_la_saisie(touche, modificateurs):
+    """Entree sans Maj (envoi), Echap, Ctrl+C (abandon)."""
+    if touche in _TOUCHES_ENTREE:
+        return not modificateurs & Qt.ShiftModifier
+    if touche == Qt.Key_Escape:
+        return True
+    return touche == Qt.Key_C and bool(modificateurs & Qt.ControlModifier)
+
+
+class TemoinDeSaisie(QObject):
+    """Pose `saisie.inst` pour la session de `vue` tant que le professeur y ecrit.
+
+    `pid_de_la_session` : appelable sans argument, rend le PID de l'instance Claude de
+    cet onglet (etat_instances.pid_de_l_onglet), ou None (shell nu : pas de temoin).
+    `dossier` : le registre (tests) ; defaut, etat_instances.dossier_etat().
+    """
+
+    def __init__(self, vue, pid_de_la_session, dossier=None):
+        super().__init__(vue)
+        self._vue = vue
+        self._pid_de_la_session = pid_de_la_session
+        self._dossier = dossier
+        # Le PID du temoin pose par cette vue, dans un dict et non un attribut : la vue
+        # detruite (onglet ferme en pleine frappe) retire le temoin sans passer par `self`,
+        # dont l'enveloppe Python peut deja etre partie. Sinon 45 s de silence.
+        self._etat = {"pid": None, "relu": 0.0}
+        etat, dossier_ = self._etat, dossier
+        vue.destroyed.connect(
+            lambda *_: etat["pid"] is not None
+            and etat_instances.retirer_saisie(etat["pid"], dossier_))
+        self._widgets = set(vue.widgets_du_terminal())
+        for widget in self._widgets:
+            widget.installEventFilter(self)
+
+    @property
+    def en_saisie(self):
+        return self._etat["pid"] is not None
+
+    def _poser(self):
+        # Le PID est relu au plus une fois par seconde : claude relance dans le meme
+        # onglet sans Entree ne doit pas laisser un temoin au nom d'une instance morte.
+        pid = self._etat["pid"]
+        if pid is None or time.monotonic() - self._etat["relu"] >= 1.0:
+            nouveau = self._pid_de_la_session()
+            self._etat["relu"] = time.monotonic()
+            if nouveau != pid and pid is not None:
+                etat_instances.retirer_saisie(pid, self._dossier)
+            pid = nouveau
+        self._etat["pid"] = pid
+        if pid is not None:
+            etat_instances.poser_saisie(pid, self._dossier)
+
+    def clore(self):
+        pid = self._etat["pid"]
+        if pid is not None:
+            etat_instances.retirer_saisie(pid, self._dossier)
+            self._etat["pid"] = None
+
+    def _focus_parti(self):
+        """Clore seulement si le clavier a quitte la VUE : passer d'un enfant du terminal
+        a un autre (barre de defilement emulee, clic) n'est pas un changement d'onglet."""
+        actif = QApplication.focusWidget()
+        if actif is not None and (actif is self._vue or self._vue.isAncestorOf(actif)):
+            return
+        self.clore()
+
+    def eventFilter(self, objet, evenement):  # noqa: N802 - API Qt
+        genre = evenement.type()
+        if genre == QEvent.KeyPress:
+            touche, mods = evenement.key(), evenement.modifiers()
+            if touche_close_la_saisie(touche, mods):
+                self.clore()
+            elif touche_ouvre_la_saisie(touche, mods, evenement.text()):
+                self._poser()
+        elif (genre == QEvent.FocusOut and self.en_saisie
+              and evenement.reason() not in _RAISONS_SANS_FIN):
+            # Differe : pendant FocusOut, le nouveau detenteur n'est pas encore sur.
+            QTimer.singleShot(0, self._focus_parti)
+        return False

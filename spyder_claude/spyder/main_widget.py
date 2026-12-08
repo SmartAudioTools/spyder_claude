@@ -79,6 +79,7 @@ from spyder_konsole import konsole_view
 from spyder_konsole.konsole_view import VueKonsole
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
+from spyder_claude.saisie import TemoinDeSaisie
 from spyder_claude.mosaique import Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -1127,6 +1128,7 @@ class PanneauClaude(PluginMainWidget):
 
         vue = VueKonsole(self._onglets, **self._habillage_cache)
         BarreDefilementEmulee(vue)      # rendu plein ecran : defilement tenu par Claude
+        TemoinDeSaisie(vue, lambda: etat_instances.pid_de_l_onglet(identifiant))
         titre = _("Claude")
         if repertoire:
             titre = "%s : %s" % (_("Claude"),
@@ -1621,9 +1623,7 @@ class PanneauClaude(PluginMainWidget):
                 self._etats[vue] = etat
                 self._appliquer_etat(vue, etat)
 
-        cible = etat_instances.demande_de_focus()
-        if cible:
-            self.activer_session(cible)
+        self._donner_le_clavier()
 
         dictees = etat_instances.dictees_a_taper(
             set(self._identifiants.values()) | self._identifiants_fermes)
@@ -1842,6 +1842,30 @@ class PanneauClaude(PluginMainWidget):
             self._mosaique.poser_couleur(
                 vue, etat_instances.COULEURS.get(etat),
                 self._habillage_cache.get("couleur_texte"))
+
+    def _donner_le_clavier(self):
+        """La demande de l'arbitre, puis la session qui se met a parler ([CLA-28]).
+
+        Jamais pendant une saisie (temoin saisie.inst vivant) : la demande de l'arbitre
+        n'est alors pas consommee, elle attend l'Entree. Puis le professeur, 08/12/2026 :
+        « une fois que j'ai fait le enter, le focus part sur la session qui commence a me
+        parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
+        notee, elle donne le clavier des que la saisie est close.
+        """
+        if etat_instances.saisie_en_cours() is not None:
+            # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
+            # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
+            if etat_instances.onglet_qui_parle() is None:
+                self._parle_avant = None
+            return
+        cible = etat_instances.demande_de_focus()
+        if cible:
+            self.activer_session(cible)
+        parle = etat_instances.onglet_qui_parle()
+        if parle != getattr(self, "_parle_avant", None):
+            self._parle_avant = parle
+            if parle:
+                self.activer_session(parle)
 
     def activer_session(self, identifiant):
         """Donne le clavier a la session designee. Retourne True si elle existe.

@@ -1696,5 +1696,92 @@ class TestApercu(Banc):
         self.assertGreater(len(urls), n)
 
 
+class TestSaisieGardeLeClavier(Banc):
+    """[CLA-28], le professeur, 08/12/2026 : « le fait d'ecrire doit etre considere comme
+    une prise micro » ; « une fois que j'ai fait le enter, le focus part sur la session qui
+    commence a me parler juste apres ». Jamais de vol du clavier pendant une saisie."""
+
+    def registre(self, nom, valeur):
+        dossier = etat_instances.dossier_etat()
+        os.makedirs(dossier, exist_ok=True)
+        with open(os.path.join(dossier, nom), "w") as fichier:
+            fichier.write(valeur)
+
+    def preparer(self):
+        f = self.fenetre()
+        a, b = f.ouvrir_session(), f.ouvrir_session()
+        f.basculer_mosaique(True)
+        f.show()
+        f.activateWindow()
+        a.setFocus()
+        APP.processEvents()
+        # L'instance de b tourne sous notre PID (vivant) ; la voix parle pour elle.
+        self.registre("inst-%d" % os.getpid(),
+                      "CW_STATE=busy\nCW_SINCE=1\nCW_KONSOLE=1\nCW_SVC=spyder\n"
+                      "CW_SESSION=%s\n" % f.identifiant_de(b))
+        return f, a, b
+
+    def parler_pour_b(self):
+        self.registre("voix.pid", "%d\n" % os.getpid())
+        self.registre("voix.pour", "%d\n" % os.getpid())
+
+    def clavier(self, f):
+        actif = APP.focusWidget()
+        return [v for v in f.sessions() if actif is v or v.isAncestorOf(actif)]
+
+    def test_la_demande_de_l_arbitre_attend_la_fin_de_la_saisie(self):
+        f, a, b = self.preparer()
+        etat_instances.poser_saisie(1234)
+        etat_instances.deposer_demande_de_focus(f.identifiant_de(b))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+        self.assertIsNotNone(etat_instances.demande_de_focus(consommer=False))
+        etat_instances.retirer_saisie(1234)
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def test_le_clavier_suit_la_session_qui_se_met_a_parler(self):
+        f, a, b = self.preparer()
+        self.parler_pour_b()
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+        # Le professeur reprend la main : la meme parole ne lui vole plus le clavier.
+        a.setFocus()
+        APP.processEvents()
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+
+    def test_parole_pendant_la_saisie_puis_entree(self):
+        f, a, b = self.preparer()
+        etat_instances.poser_saisie(1234)
+        self.parler_pour_b()
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+        etat_instances.retirer_saisie(1234)      # Entree
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def test_locuteur_qui_se_tait_pendant_la_saisie_puis_reparle(self):
+        f, a, b = self.preparer()
+        self.parler_pour_b()
+        f.relire_le_registre()
+        APP.processEvents()
+        a.setFocus()
+        etat_instances.poser_saisie(1234)
+        os.remove(os.path.join(etat_instances.dossier_etat(), "voix.pid"))   # b se tait
+        f.relire_le_registre()
+        etat_instances.retirer_saisie(1234)
+        self.parler_pour_b()                      # b reparle apres Entree
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+
 if __name__ == "__main__":
     unittest.main()

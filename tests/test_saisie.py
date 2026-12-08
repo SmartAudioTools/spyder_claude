@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""Tests du temoin de saisie ([CLA-28]) : taper dans une session, c'est prendre le micro.
+
+Le professeur, 08/12/2026 : « le fait d'ecrire doit etre considere comme une prise micro,
+les autres sessions attendent qu'on ait valide le message avant de nous parler ». Le
+filtre pose saisie.inst a la frappe, et le retire a Entree, Echap, Ctrl+C ou au changement
+d'onglet ; jamais quand la fenetre passe simplement derriere une autre application.
+
+Lancement :
+    QT_QPA_PLATFORM=offscreen python3 tests/test_saisie.py
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from qtpy.QtCore import QEvent, Qt  # noqa: E402
+from qtpy.QtGui import QFocusEvent, QKeyEvent  # noqa: E402
+from qtpy.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+from spyder_claude import etat_instances  # noqa: E402
+from spyder_claude.saisie import TemoinDeSaisie  # noqa: E402
+
+
+class FausseVue(QWidget):
+    """L'interface de VueKonsole dont le temoin se sert : ses widgets de terminal."""
+
+    def __init__(self):
+        super().__init__()
+        QVBoxLayout(self)
+        self.terminal = QWidget(self)
+        self.layout().addWidget(self.terminal)
+
+    def widgets_du_terminal(self):
+        return [self.terminal]
+
+
+class TestTemoinDeSaisie(unittest.TestCase):
+
+    def setUp(self):
+        self.temporaire = tempfile.mkdtemp()
+        self.registre = os.path.join(self.temporaire, "claude-windows")
+        os.makedirs(self.registre)
+        self.pid = 4321
+        self.vue = FausseVue()
+        self.temoin = TemoinDeSaisie(self.vue, lambda: self.pid, dossier=self.registre)
+
+    def tearDown(self):
+        self.vue.deleteLater()
+        APP.processEvents()
+        shutil.rmtree(self.temporaire, ignore_errors=True)
+
+    def touche(self, touche, texte="", mods=Qt.NoModifier):
+        APP.sendEvent(self.vue.terminal, QKeyEvent(QEvent.KeyPress, touche, mods, texte))
+
+    def perte_du_clavier(self, raison):
+        APP.sendEvent(self.vue.terminal, QFocusEvent(QEvent.FocusOut, raison))
+
+    def micro(self):
+        return etat_instances.saisie_en_cours(self.registre)
+
+    def test_une_lettre_prend_le_micro_entree_le_rend(self):
+        self.assertIsNone(self.micro())
+        self.touche(Qt.Key_A, "a")
+        self.assertEqual(self.micro(), 4321)
+        self.touche(Qt.Key_Return)
+        self.assertIsNone(self.micro())
+
+    def test_maj_entree_est_un_saut_de_ligne(self):
+        self.touche(Qt.Key_A, "a")
+        self.touche(Qt.Key_Return, "\r", Qt.ShiftModifier)
+        self.assertEqual(self.micro(), 4321)
+
+    def test_echap_et_ctrl_c_abandonnent(self):
+        for touche, texte, mods in ((Qt.Key_Escape, "\x1b", Qt.NoModifier),
+                                    (Qt.Key_C, "\x03", Qt.ControlModifier)):
+            self.touche(Qt.Key_A, "a")
+            self.assertEqual(self.micro(), 4321)
+            self.touche(touche, texte, mods)
+            self.assertIsNone(self.micro())
+
+    def test_les_raccourcis_ne_prennent_pas_le_micro(self):
+        self.touche(Qt.Key_O, "\x0f", Qt.ControlModifier)       # Ctrl+O
+        self.touche(Qt.Key_Up)                                   # historique
+        self.touche(Qt.Key_PageUp)
+        self.assertIsNone(self.micro())
+
+    def test_changement_d_onglet_rend_le_micro(self):
+        self.touche(Qt.Key_A, "a")
+        self.perte_du_clavier(Qt.OtherFocusReason)
+        APP.processEvents()
+        self.assertIsNone(self.micro())
+
+    def test_focus_reste_dans_la_vue_garde_le_micro(self):
+        self.vue.show()
+        self.vue.terminal.setFocusPolicy(Qt.StrongFocus)
+        self.vue.terminal.setFocus()
+        APP.processEvents()
+        self.touche(Qt.Key_A, "a")
+        self.perte_du_clavier(Qt.MouseFocusReason)   # le clavier n'a pas quitte la vue
+        APP.processEvents()
+        self.assertEqual(self.micro(), 4321)
+
+    def test_onglet_ferme_en_pleine_frappe(self):
+        self.touche(Qt.Key_A, "a")
+        self.vue.deleteLater()
+        APP.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertIsNone(self.micro())
+        self.vue = QWidget()      # pour tearDown
+
+    def test_claude_relance_dans_l_onglet(self):
+        self.touche(Qt.Key_A, "a")
+        self.pid = 5555
+        self.temoin._etat["relu"] = 0.0      # plus d'une seconde depuis la relecture
+        self.touche(Qt.Key_B, "b")
+        self.assertEqual(self.micro(), 5555)
+
+    def test_autre_application_garde_le_micro(self):
+        self.touche(Qt.Key_A, "a")
+        self.perte_du_clavier(Qt.ActiveWindowFocusReason)
+        self.assertEqual(self.micro(), 4321)
+
+    def test_shell_nu_sans_instance_pas_de_temoin(self):
+        self.pid = None
+        self.touche(Qt.Key_A, "a")
+        self.assertIsNone(self.micro())
+
+    def test_le_temoin_d_une_autre_session_n_est_pas_retire(self):
+        etat_instances.poser_saisie(9999, self.registre)
+        self.touche(Qt.Key_Return)
+        self.assertEqual(self.micro(), 9999)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -59,6 +59,7 @@ from spyder_claude import etat_instances, usage
 from spyder_claude.autonome import apercu, historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
+from spyder_claude.saisie import TemoinDeSaisie
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -359,6 +360,7 @@ class FenetreClaude(QMainWindow):
     def _vue_konsole(self, parent):
         vue = konsole_view.VueKonsole(parent, **self._habillage)
         BarreDefilementEmulee(vue)      # rendu plein ecran : defilement tenu par Claude
+        TemoinDeSaisie(vue, lambda: etat_instances.pid_de_l_onglet(self._identifiants.get(vue)))
         return vue
 
     def __init__(self, reglages=None, dossier=None, fabrique_vue=None, theme=None,
@@ -1934,9 +1936,7 @@ class FenetreClaude(QMainWindow):
         self._rafraichir_vocal()
         for identifiant, ligne in etat_instances.demandes_au_dock():
             etat_instances.repondre_au_dock(identifiant, self.demande_de_session(ligne))
-        cible = etat_instances.demande_de_focus()
-        if cible:
-            self.activer_session(cible)
+        self._donner_le_clavier()
 
         dictees = etat_instances.dictees_a_taper(
             set(self._identifiants.values()) | self._identifiants_fermes)
@@ -2177,6 +2177,30 @@ class FenetreClaude(QMainWindow):
         self._onglets.tabBar().update()
         if self._en_mosaique:
             self._mosaique.poser_couleur(vue, etat_instances.COULEURS.get(etat))
+
+    def _donner_le_clavier(self):
+        """La demande de l'arbitre, puis la session qui se met a parler ([CLA-28]).
+
+        Jamais pendant une saisie (temoin saisie.inst vivant) : la demande de l'arbitre
+        n'est alors pas consommee, elle attend l'Entree. Puis le professeur, 08/12/2026 :
+        « une fois que j'ai fait le enter, le focus part sur la session qui commence a me
+        parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
+        notee, elle donne le clavier des que la saisie est close.
+        """
+        if etat_instances.saisie_en_cours() is not None:
+            # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
+            # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
+            if etat_instances.onglet_qui_parle() is None:
+                self._parle_avant = None
+            return
+        cible = etat_instances.demande_de_focus()
+        if cible:
+            self.activer_session(cible)
+        parle = etat_instances.onglet_qui_parle()
+        if parle != getattr(self, "_parle_avant", None):
+            self._parle_avant = parle
+            if parle:
+                self.activer_session(parle)
 
     def activer_session(self, identifiant):
         for vue, identifiant_vue in self._identifiants.items():
