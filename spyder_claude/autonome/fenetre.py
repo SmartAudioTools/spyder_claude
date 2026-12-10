@@ -2098,6 +2098,12 @@ class FenetreClaude(QMainWindow):
                 importees.add(session)
         if importees:
             self._ecrire_les_fermees([s for s in fermees if s in importees])
+        if not self._moteur:
+            # Sans moteur, aucun onglet ne s'ouvre : armer la memorisation ecrirait une liste
+            # VIDE par-dessus celle d'avant ([KDE-12], 10/12/2026 : workers perdus apres une
+            # mise a jour de Qt). On laisse la liste intacte et on affiche le message.
+            self.ouvrir_session()
+            return
         self._sessions_memorisees = a_rouvrir
         vivantes = usage.sessions_vivantes()
         deja_ouvertes = []
