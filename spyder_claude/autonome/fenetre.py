@@ -344,13 +344,25 @@ class FenetreClaude(QMainWindow):
     #: « il faudrait 3 icones : hp barré, voix, cloche », puis « en fait ça doit basculer de pas de
     #: son et son , et le meta + m bascule de cloch à voix »). Un clic : son <-> silence ;
     #: voix <-> cloche reste a Meta+M (claude-voix.sh --bascule).
-    ICONES_SON = {
-        "voix": ("mdi.volume-high", "Son : voix (Claude lit ses messages, sans bips).\n"
-                 "Clic : silence total. Meta+M : bips à la place de la voix."),
-        "cloche": ("mdi.bell-ring", "Son : bips seuls (pas de voix).\n"
-                   "Clic : silence total. Meta+M : voix à la place des bips."),
-        "muet": ("mdi.volume-off", "Silence total : ni voix ni bips.\n"
-                 "Clic : rétablir le son.")}
+    #: [CLA-35], le professeur, 10/12/2026 : « le même icône gère son on/off et le type de
+    #: diffusion », puis « je préfère une icone, pour ne pas prendre trop de place , mais il faut
+    #: trouver une solution pour selectionner le type de sortie ». Une seule icone, deux notions
+    #: separees : le clic gauche reste son <-> silence, le clic DROIT ouvre le menu des sorties
+    #: (choix direct, sans passer par les autres crans de Meta+M), et le silence garde l'icone
+    #: de la sortie, BARREE - avant, il la remplacait par le haut-parleur barre, et l'on ne
+    #: savait plus ce que le clic allait retablir. Ecartees : deux icones (la place), clic =
+    #: cycle des sorties (la sortie voulue passe par les autres, chacune s'annoncant).
+    #: sortie -> (icone, icone barree, libelle du menu, phrase de l'infobulle)
+    #: [CLA-19]/[AUD-8], 08/12/2026 : sortie « voix mSBC » (temoin voix-msbc), la voix part en
+    #: HFP, seule a passer devant le telephone en multipoint.
+    SORTIES_SON = {
+        "voix": ("mdi.volume-high", "mdi.volume-off", "Voix aptX",
+                 "voix aptX (Claude lit ses messages, sans bips)"),
+        "voix-msbc": ("mdi.phone-in-talk", "mdi.phone-off", "Voix mSBC (mode téléphone)",
+                      "voix mSBC (casque en mode téléphone, passe devant le téléphone en "
+                      "multipoint)"),
+        "cloche": ("mdi.bell-ring", "mdi.bell-off", "Bips seuls",
+                   "bips seuls (pas de voix)")}
     #: La revue des changements ([CLA-7] point 1, repris de Claude Desktop) : TortoiseHg,
     #: deja installe, et non une visionneuse de diff a nous. Le `thg` du systeme d'abord
     #: (pacman sur CachyOS) ; Commun/scripts/thg.sh, deploye dans ~/.scripts, n'en est que le
@@ -738,7 +750,9 @@ class FenetreClaude(QMainWindow):
     def ouvrir_l_historique(self):
         """[CLA-7] point 3 : les conversations de tous les dossiers, avec recherche ; la
         choisie se rouvre dans son dossier (`claude -r <id>`). Rend la session ouverte."""
-        dialogue = historique.DialogueHistorique(historique.conversations(), self)
+        dossiers = self.dossiers_proposes()
+        dialogue = historique.DialogueHistorique(parent=self, charger=lambda: historique.conversations(
+            dossiers=dossiers, cache=historique.FICHIER_CACHE))
         try:
             if not self._executer_le_dialogue(dialogue):     # 0 = Rejected
                 return None
@@ -1083,6 +1097,10 @@ class FenetreClaude(QMainWindow):
             bouton = QToolButton(parent)
             bouton.setAutoRaise(True)
             bouton.clicked.connect(lambda *_ignore, m=moitie: self.basculer_vocal(m))
+            if moitie == "parole":
+                bouton.setContextMenuPolicy(Qt.CustomContextMenu)
+                bouton.customContextMenuRequested.connect(
+                    lambda position, b=bouton: self._menu_sorties(b, position))
             self._boutons_vocaux[moitie].append(bouton)
             vocaux.append(bouton)
         return [revue, page], vocaux, de_fenetre
@@ -1213,22 +1231,24 @@ class FenetreClaude(QMainWindow):
 
     @staticmethod
     def etat_vocal():
-        """{"parole": "voix"|"cloche"|"muet", "dictee": bool}, lu dans le registre partage.
+        """{"parole": "voix"|"voix-msbc"|"cloche"|"muet", "sortie": "voix"|"voix-msbc"|"cloche",
+        "dictee": bool}, lu dans le registre partage. `sortie` est celle que le silence garde et
+        qu'un clic retablira ([CLA-35]) : `parole` vaut "muet" en silence, `sortie` jamais.
         voix-active est l'interrupteur maitre de claude-voix.sh ; chaque moitie s'y coupe par
         un temoin a part (`--dictee off` -> dictee-coupee), sons-coupes est le silence total.
         ⚠ L'etat sonore est le MEME calcul que mode_son() de claude-voix.sh, refait ici parce
         que ce sondage tourne toutes les 500 ms (un fork de bash a ce rythme est exclu) ;
-        test_claude_dock.sh compare les deux sur les 8 combinaisons. Changer l'un = l'autre."""
+        test_claude_dock.sh compare les deux sur les 16 combinaisons. Changer l'un = l'autre."""
         dossier = etat_instances.dossier_etat()
         present = lambda nom: os.path.exists(os.path.join(dossier, nom))
         actif = present("voix-active")
-        if present("sons-coupes"):
-            son = "muet"
-        elif actif and not present("parole-coupee"):
-            son = "voix"
+        if actif and not present("parole-coupee"):
+            sortie = "voix-msbc" if present("voix-msbc") else "voix"
         else:
-            son = "cloche"
-        return {"parole": son, "dictee": actif and not present("dictee-coupee")}
+            sortie = "cloche"
+        son = "muet" if present("sons-coupes") else sortie
+        return {"parole": son, "sortie": sortie,
+                "dictee": actif and not present("dictee-coupee")}
 
     def basculer_vocal(self, moitie):
         """Bascule le son (son <-> silence total), ou allume / coupe la seule dictee. Par claude-voix.sh, jamais en
@@ -1241,12 +1261,36 @@ class FenetreClaude(QMainWindow):
         QProcess.startDetached(self._script_voix,
                                ["--" + moitie, "off" if allume else "on"])
 
+    def choisir_sortie(self, sortie):
+        """Pose la sortie du son (voix aptX, voix mSBC, bips) directement, par claude-voix.sh
+        `--son-mode <sortie>` ; le silence total, s'il est pose, le reste ([CLA-35])."""
+        QProcess.startDetached(self._script_voix, ["--son-mode", sortie])
+
+    def _menu_sorties(self, bouton, position):
+        """Le clic droit du bouton son : les trois sorties, la courante cochee ([CLA-35])."""
+        courante = self.etat_vocal()["sortie"]
+        menu = QMenu(bouton)
+        for sortie, (icone, _barree, libelle, _phrase) in self.SORTIES_SON.items():
+            action = menu.addAction(self._icone(icone), libelle)
+            action.setCheckable(True)
+            action.setChecked(sortie == courante)
+            action.triggered.connect(lambda *_ignore, s=sortie: self.choisir_sortie(s))
+        menu.exec_(bouton.mapToGlobal(position))
+
     def _rafraichir_vocal(self):
         etat = self.etat_vocal()
         if etat == self._etat_vocal:
             return
         self._etat_vocal = etat
-        nom_icone, infobulle = self.ICONES_SON[etat["parole"]]
+        icone, barree, _libelle, phrase = self.SORTIES_SON[etat["sortie"]]
+        if etat["parole"] == "muet":
+            nom_icone = barree
+            infobulle = ("Silence total : ni voix ni bips.\nClic : rétablir le son ("
+                         + phrase.split(" (")[0] + ").")
+        else:
+            nom_icone = icone
+            infobulle = "Son : " + phrase + ".\nClic : silence total."
+        infobulle += "\nClic droit : choisir la sortie. Meta+M : sortie suivante."
         for bouton in self._boutons_vocaux["parole"]:
             bouton.setIcon(self._icone(nom_icone))
             bouton.setToolTip(infobulle)

@@ -1164,11 +1164,11 @@ class TestTitre(Banc):
 
     def test_etat_vocal_lu_dans_le_registre(self):
         f = self.fenetre()
-        self.assertEqual(f.etat_vocal(), {"parole": "cloche", "dictee": False})
+        self.assertEqual(f.etat_vocal(), {"parole": "cloche", "sortie": "cloche", "dictee": False})
         self.temoin("voix-active")
-        self.assertEqual(f.etat_vocal(), {"parole": "voix", "dictee": True})
+        self.assertEqual(f.etat_vocal(), {"parole": "voix", "sortie": "voix", "dictee": True})
         self.temoin("parole-coupee")
-        self.assertEqual(f.etat_vocal(), {"parole": "cloche", "dictee": True})
+        self.assertEqual(f.etat_vocal(), {"parole": "cloche", "sortie": "cloche", "dictee": True})
         f.relire_le_registre()
         self.assertIn("bips seuls", f._boutons_vocaux["parole"][0].toolTip())
         self.assertIn("Couper", f._boutons_vocaux["dictee"][1].toolTip())
@@ -1176,6 +1176,28 @@ class TestTitre(Banc):
         self.assertEqual(f.etat_vocal()["parole"], "muet")
         f.relire_le_registre()
         self.assertIn("Silence total", f._boutons_vocaux["parole"][0].toolTip())
+
+    def test_le_silence_garde_la_sortie_et_le_clic_droit_la_choisit(self):
+        """[CLA-35] : en silence, la sortie reste lue (icone barree de CETTE sortie, nommee dans
+        l'infobulle) ; le clic droit ouvre le menu des sorties, qui pose la sortie par
+        `--son-mode <sortie>`."""
+        f = self.fenetre()
+        self.temoin("voix-active")
+        self.temoin("voix-msbc")
+        self.temoin("sons-coupes")
+        self.assertEqual(f.etat_vocal()["parole"], "muet")
+        self.assertEqual(f.etat_vocal()["sortie"], "voix-msbc")
+        f.relire_le_registre()
+        bouton = f._boutons_vocaux["parole"][0]
+        self.assertIn("voix mSBC", bouton.toolTip())
+        self.assertIn("Clic droit", bouton.toolTip())
+        self.assertEqual(bouton.contextMenuPolicy(), Qt.CustomContextMenu)
+        f.choisir_sortie("cloche")
+        for _ in range(500):   # startDetached : attendre le script par son effet
+            if self.lignes_appelees():
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.lignes_appelees(), ["--son-mode cloche"])
 
     def test_les_boutons_appellent_claude_voix(self):
         f = self.fenetre()
