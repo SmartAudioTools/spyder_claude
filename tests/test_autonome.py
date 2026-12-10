@@ -1683,6 +1683,33 @@ class TestApercu(Banc):
         f.close()
         self.assertIsNone(f._apercu)       # ferme avec le dock
 
+    def test_panneau_ancre_hors_des_sessions_cache_puis_remontre(self):
+        """[CLA-39] : QDockWidget de la fenetre, pas dans le central ; la bascule mosaique ne
+        l'emporte pas ; fermer le cache, le globe remontre LA MEME vue (pas de rechargement)."""
+        from qtpy.QtWidgets import QDockWidget
+        f = self.fenetre()
+        self.addCleanup(f.close)
+        f.ouvrir_session()
+        f.show()
+        f.ouvrir_un_apercu(self.page)
+        panneau = f._dock_apercu
+        self.assertIsInstance(panneau, QDockWidget)
+        self.assertIs(panneau.widget(), f._apercu)
+        self.assertFalse(f.centralWidget().isAncestorOf(f._apercu))
+        self.assertEqual(panneau.windowTitle(), "Aperçu — page.html")
+        f.basculer_mosaique(True)
+        self.assertTrue(panneau.isVisible())
+        f.basculer_mosaique(False)
+        self.assertTrue(panneau.isVisible())
+        panneau.close()
+        self.assertFalse(panneau.isVisible())
+        # Le globe (sans chemin) remontre le panneau ferme SANS redemander de page (20:27).
+        f._choisir_une_page = lambda dossier: self.fail("le globe a redemande une page")
+        self.assertEqual(f.ouvrir_un_apercu(), str(self.page))
+        self.assertTrue(panneau.isVisible())
+        self.assertIs(f._dock_apercu, panneau)
+        self.assertEqual(len(self.vues), 1)
+
     def attendre(self, urls, nombre):
         from qtpy.QtCore import QCoreApplication
         fin = time.monotonic() + 3

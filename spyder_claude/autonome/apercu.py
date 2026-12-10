@@ -1,6 +1,7 @@
 """Volet d'apercu d'une page locale ([CLA-7] point 5).
 
-Une fenetre a part, a cote du dock, qui affiche une page HTML (ou SVG, image) du disque dans un
+Un panneau ancrable du dock ([CLA-39] : QDockWidget pose par fenetre.ouvrir_un_apercu, hors de la
+zone des sessions, detachable), qui affiche une page HTML (ou SVG, image) du disque dans un
 QWebEngineView et la RECHARGE a chaque ecriture : Claude modifie la page, l'apercu suit.
 QtWebEngine (Chromium, ~150 Mo de memoire) n'est importe qu'au premier apercu, jamais au
 lancement du dock. Les artefacts claude.ai ne sont pas couverts : ils demandent la connexion du

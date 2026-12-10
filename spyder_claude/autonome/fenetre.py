@@ -51,7 +51,7 @@ import qtawesome as qta
 from qtpy.QtCore import QEvent, QProcess, QSettings, QSize, Qt, QTimer
 from qtpy.QtGui import QPainter
 from qtpy.QtNetwork import QLocalServer, QLocalSocket
-from qtpy.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout,
+from qtpy.QtWidgets import (QApplication, QDockWidget, QFileDialog,QGraphicsOpacityEffect, QHBoxLayout,
                             QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy,
                             QTabBar, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
@@ -420,6 +420,7 @@ class FenetreClaude(QMainWindow):
         self._etats = {}
         self._etats_osc = {}
         self._apercu = None         # le volet d'apercu, cree au premier usage ([CLA-7] point 5)
+        self._dock_apercu = None    # son panneau ancrable, hors du central ([CLA-39])
         self._notifications = {}    # vue -> identifiant de sa bulle « en attente » (notify-send)
         self._dernieres_vitesses = {}
         self._lisseur = usage.Lisseur()
@@ -730,7 +731,15 @@ class FenetreClaude(QMainWindow):
     def ouvrir_un_apercu(self, chemin=None):
         """[CLA-7] point 5 : une page du disque dans le volet d'apercu (module `apercu`), qui
         la recharge a chaque ecriture. Sans `chemin`, choisie dans le dossier de la session
-        courante. Rend le chemin montre, ou None."""
+        courante. Rend le chemin montre, ou None.
+        [CLA-39] Panneau ferme (cache) : le globe le remontre tel quel, sans redemander de page
+        (le professeur, 20:27 : « le globe n'a pas réouvert le dernier html, il m'a réaffiché
+        une fenetre pour chercher un fichier ») ; panneau visible : le globe en choisit une autre."""
+        if (chemin is None and self._dock_apercu is not None
+                and self._dock_apercu.isHidden() and self._apercu.chemin):
+            self._dock_apercu.show()
+            self._dock_apercu.raise_()
+            return self._apercu.chemin
         if chemin is None:
             vue = self.vue_courante()
             depart = self._dossiers.get(vue) if vue is not None else self._dossier
@@ -738,8 +747,20 @@ class FenetreClaude(QMainWindow):
         if not chemin:
             return None
         if self._apercu is None:
+            # [CLA-39] Panneau ancrable A PART, hors du widget central : la bascule
+            # onglets/mosaique ne touche que le central et ne l'emporte donc pas (le
+            # professeur, 10/12/2026 : « l'apercu doit etre separe du dock avec les sessions
+            # claude, pour ne pas basculer en onglet / mosaique avec lui »). Le fermer le
+            # CACHE (comportement de QDockWidget) : la vue survit, le globe la remontre.
             self._apercu = apercu.Apercu()
+            self._dock_apercu = QDockWidget(self._apercu.windowTitle(), self)
+            self._dock_apercu.setObjectName("apercu")
+            self._dock_apercu.setWidget(self._apercu)
+            self._apercu.windowTitleChanged.connect(self._dock_apercu.setWindowTitle)
+            self.addDockWidget(Qt.RightDockWidgetArea, self._dock_apercu)
         self._apercu.montrer(chemin)
+        self._dock_apercu.show()
+        self._dock_apercu.raise_()
         return self._apercu.chemin
 
     def _choisir_une_page(self, dossier):
@@ -1681,10 +1702,10 @@ class FenetreClaude(QMainWindow):
         d'avant la fermeture, c'est elle qui sera reprise (cf. main_widget.on_close)."""
         self._minuteur.stop()
         self._en_fermeture = True
-        if self._apercu is not None:     # fenetre sans parent : elle survivrait au dock
-            self._apercu.close()
-            self._apercu.deleteLater()
-            self._apercu = None
+        if self._apercu is not None:     # detache, le panneau survivrait a la fenetre
+            self._dock_apercu.close()
+            self._dock_apercu.deleteLater()
+            self._apercu = self._dock_apercu = None
         self._reglages.setValue("geometrie", self.saveGeometry())
         self._reglages.sync()
         for vue in list(self._vues):
