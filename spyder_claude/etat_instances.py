@@ -301,13 +301,48 @@ def onglet_qui_parle(dossier=None):
     for identifiant, donnees in lire_instances(dossier).items():
         if donnees["pid"] == pour:
             return identifiant
+    # [CLA-41] Compte isole : l'onglet n'est que dans CW_PANE de inst-<pid> (claude-parole.sh).
+    # Sans ce repli, le clavier ne suivait pas la session qui parle (le professeur, 20:50).
+    try:
+        with open(os.path.join(dossier, "inst-%d" % pour), encoding="utf-8") as fichier:
+            for ligne in fichier:
+                if ligne.startswith("CW_PANE="):
+                    return ligne[8:].strip() or None
+    except OSError:
+        pass
     return None
 
 
 def pid_de_l_onglet(identifiant, dossier=None):
     """Le PID de l'instance Claude qui tourne dans l'onglet `identifiant`, ou None."""
     donnees = lire_instances(dossier).get(identifiant)
-    return donnees["pid"] if donnees else None
+    if donnees:
+        return donnees["pid"]
+    # [CLA-41] Compte isole : pas de CW_SVC/CW_SESSION (claude-parole.sh), l'onglet est dans
+    # CW_PANE. Sans ce repli, saisie.inst n'etait jamais pose et les voix parlaient pendant
+    # la frappe (le professeur, 10/12/2026 20:28).
+    if not identifiant:
+        return None
+    dossier = dossier or dossier_etat()
+    try:
+        noms = os.listdir(dossier)
+    except OSError:
+        return None
+    for nom in noms:
+        if not nom.startswith("inst-") or not nom[5:].isdigit():
+            continue
+        try:
+            with open(os.path.join(dossier, nom)) as fichier:
+                if "CW_PANE=%s\n" % identifiant in fichier.read():
+                    # _vivant, pas os.kill nu : le dock (compte principal) n'a pas le droit de
+                    # signaler une session du compte claude, EPERM la faisait croire morte et la
+                    # voix de W122 a parle pendant la frappe (le professeur, 21:01).
+                    pid = int(nom[5:])
+                    if _vivant(pid):
+                        return pid
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 #: Prefixe des dictees deposees pour un onglet du panneau, ecrites par claude-dictee.sh

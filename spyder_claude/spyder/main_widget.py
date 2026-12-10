@@ -79,7 +79,7 @@ from spyder_konsole import konsole_view
 from spyder_konsole.konsole_view import VueKonsole
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import TemoinDeSaisie
+from spyder_claude.saisie import TemoinDeSaisie, clavier_protege
 from spyder_claude.mosaique import Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -1852,7 +1852,7 @@ class PanneauClaude(PluginMainWidget):
         parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
         notee, elle donne le clavier des que la saisie est close.
         """
-        if etat_instances.saisie_en_cours() is not None:
+        if clavier_protege():   # [CLA-41] la souris qui bouge aussi
             # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
             # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
             if etat_instances.onglet_qui_parle() is None:

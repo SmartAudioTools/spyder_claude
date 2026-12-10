@@ -106,6 +106,22 @@ class TestSaisieEtParole(BaseRegistre):
         self.assertEqual(etat_instances.pid_de_l_onglet("onglet-a"), os.getpid())
         self.assertIsNone(etat_instances.pid_de_l_onglet("inconnu"))
 
+    def test_compte_isole_onglet_dans_cw_pane(self):
+        """[CLA-41] inst-<pid> du compte isole : CW_STATE, CW_SINCE, CW_PANE seuls."""
+        with open(os.path.join(self.registre, "inst-%d" % os.getpid()), "w") as fichier:
+            fichier.write("CW_STATE=busy\nCW_SINCE=1\nCW_PANE=onglet-b\n")
+        self.ecrire_voix(os.getpid(), os.getpid())
+        self.assertEqual(etat_instances.onglet_qui_parle(), "onglet-b")
+        self.assertEqual(etat_instances.pid_de_l_onglet("onglet-b"), os.getpid())
+
+    def test_compte_isole_session_d_un_autre_compte(self):
+        """[CLA-41] Le dock (compte principal) recoit EPERM en signalant une session du compte claude."""
+        from unittest import mock
+        with open(os.path.join(self.registre, "inst-%d" % os.getpid()), "w") as fichier:
+            fichier.write("CW_STATE=busy\nCW_SINCE=1\nCW_PANE=onglet-c\n")
+        with mock.patch.object(etat_instances.os, "kill", side_effect=PermissionError):
+            self.assertEqual(etat_instances.pid_de_l_onglet("onglet-c"), os.getpid())
+
     def test_voix_finie_personne_ne_parle(self):
         self.ecrire_instance(os.getpid(), "busy", "onglet-a")
         self.ecrire_voix(PID_MORT, os.getpid())

@@ -32,6 +32,26 @@ _TOUCHES_ENTREE = (Qt.Key_Return, Qt.Key_Enter)
 #: application, ou un menu surgit ; la ligne tapee est toujours la, en attente.
 _RAISONS_SANS_FIN = (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason)
 
+#: [CLA-41] La souris qui bouge (ou la molette) sur une session : le professeur y est, le
+#: clavier ne doit pas partir ailleurs. Le professeur, 10/12/2026 : « on peux aussi prendre
+#: en compte les mouvements de souris dans la session active ». En memoire SEULEMENT, pas
+#: dans saisie.inst : bouger la souris garde le clavier, mais ne fait pas taire les voix.
+SOURIS_MAX = 10.0
+_SOURIS = (QEvent.MouseMove, QEvent.HoverMove, QEvent.Wheel)
+_derniere_souris = {"t": None}
+
+
+def souris_recente(maintenant=None):
+    """La souris a bouge sur une session il y a moins de SOURIS_MAX secondes."""
+    t = _derniere_souris["t"]
+    maintenant = time.monotonic() if maintenant is None else maintenant
+    return t is not None and maintenant - t < SOURIS_MAX
+
+
+def clavier_protege():
+    """Ni une saisie en cours (saisie.inst), ni une souris qui bouge sur une session."""
+    return etat_instances.saisie_en_cours() is not None or souris_recente()
+
 
 def touche_ouvre_la_saisie(touche, modificateurs, texte):
     """Une touche qui ecrit un caractere dans la ligne de saisie."""
@@ -108,7 +128,9 @@ class TemoinDeSaisie(QObject):
 
     def eventFilter(self, objet, evenement):  # noqa: N802 - API Qt
         genre = evenement.type()
-        if genre == QEvent.KeyPress:
+        if genre in _SOURIS:
+            _derniere_souris["t"] = time.monotonic()
+        elif genre == QEvent.KeyPress:
             touche, mods = evenement.key(), evenement.modifiers()
             if touche_close_la_saisie(touche, mods):
                 self.clore()

@@ -59,7 +59,7 @@ from spyder_claude import etat_instances, usage
 from spyder_claude.autonome import apercu, historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import TemoinDeSaisie
+from spyder_claude.saisie import TemoinDeSaisie, clavier_protege
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -1567,7 +1567,8 @@ class FenetreClaude(QMainWindow):
         if pid_shell > 0 and vue.pid_premier_plan() == pid_shell:
             self._arreter_relance(vue)
             self._lancer(vue, self._commande_nouvelle_session(suivi[2]))
-            vue.setFocus()
+            if not clavier_protege():   # [CLA-41] relance automatique
+                vue.setFocus()
             return
         suivi[1] += self.PERIODE_RELANCE
         if suivi[1] >= self.PLAFOND_RELANCE:
@@ -2199,7 +2200,11 @@ class FenetreClaude(QMainWindow):
         if (self._identifiants.get(vue) not in etat_instances.etats_par_onglet()
                 and etat != self._etats.get(vue)):
             self._changer_etat(vue, etat)
-            if etat == "waiting":
+            # [CLA-41] Pas pendant une saisie : une session qui passe en attente (fond rouge)
+            # prenait le clavier a celle ou le professeur tape (« le focus change encore alors
+            # que je suis en train d'ecrire a une session », 10/12/2026 18:12). Meme garde que
+            # _donner_le_clavier ([CLA-28]) ; l'onglet rouge reste visible.
+            if etat == "waiting" and not clavier_protege():
                 self.activer_session(self._identifiants.get(vue))
 
     def _changer_etat(self, vue, etat):
@@ -2273,7 +2278,7 @@ class FenetreClaude(QMainWindow):
         parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
         notee, elle donne le clavier des que la saisie est close.
         """
-        if etat_instances.saisie_en_cours() is not None:
+        if clavier_protege():   # [CLA-41] la souris qui bouge aussi
             # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
             # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
             if etat_instances.onglet_qui_parle() is None:

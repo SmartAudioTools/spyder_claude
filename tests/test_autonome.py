@@ -27,7 +27,7 @@ from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
-from spyder_claude import etat_instances, usage  # noqa: E402
+from spyder_claude import etat_instances, saisie, usage  # noqa: E402
 from spyder_claude.autonome.fenetre import (FenetreClaude,  # noqa: E402
                                             dossier_de_la_ligne_de_commande,
                                             demande_de_la_ligne_de_commande)
@@ -1788,6 +1788,31 @@ class TestSaisieGardeLeClavier(Banc):
         self.assertIsNotNone(etat_instances.demande_de_focus(consommer=False))
         etat_instances.retirer_saisie(1234)
         f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def test_fond_rouge_pendant_la_saisie_ne_prend_pas_le_clavier(self):
+        """[CLA-41], 10/12/2026 18:12 : « le focus change encore alors que je suis en train
+        d'ecrire a une session ». Le fond rouge (OSC 11) d'une session hors registre la
+        rendait active sans regarder la saisie ; sans saisie, il la rend toujours active."""
+        f = self.fenetre()
+        a, b = f.ouvrir_session(), f.ouvrir_session()
+        f.basculer_mosaique(True)
+        f.show()
+        f.activateWindow()
+        a.setFocus()
+        APP.processEvents()
+        rouge = etat_instances.COULEURS["waiting"]
+        saisie._derniere_souris["t"] = None
+        os.makedirs(etat_instances.dossier_etat(), exist_ok=True)
+        self.assertTrue(etat_instances.poser_saisie(1234))
+        f._fond_demande(b, rouge)
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+        etat_instances.retirer_saisie(1234)
+        saisie._derniere_souris["t"] = None   # l'affichage offscreen a pu bouger la souris
+        f._fond_demande(b, "#000000")
+        f._fond_demande(b, rouge)
         APP.processEvents()
         self.assertEqual(self.clavier(f), [b])
 
