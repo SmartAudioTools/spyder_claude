@@ -12,6 +12,8 @@ message tape. Une recherche dans le texte entier relirait des centaines de Mo a 
 import glob
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 
@@ -181,13 +183,199 @@ def filtrer(liste, texte):
                    for m in mots)]
 
 
+# [CLA-44] Recherche par CONTENU, via Baloo (choix du professeur, 11/12/2026 00:26). Baloo ne lit
+# pas les transcripts eux-memes : `.claude` est exclu par nom de baloofilerc depuis le 01/09/2026
+# (Commun/scripts/baloo_liste_blanche.py), un dossier cache, monte depuis /home/claude, de 16,6 Go
+# de JSON dont l'essentiel est du retour d'outil, et qui change a chaque echange - le professeur,
+# 00:32 : « il faut que baloo n'indexe que les conversation qui ne sont pas en cours d'ecriture,
+# sinon il va indexer en boucle [...] les conversations qui n'ont pas été modifiées de plus d'une
+# heure ». On ecrit donc, pour chaque transcript immobile depuis AGE_MINIMAL, son seul TEXTE
+# (messages tapes, reponses, titre) dans DOSSIER_TEXTES, `<id>.txt`, que Baloo indexe comme
+# n'importe quel texte : un fichier n'y change qu'une fois la conversation au repos.
+DOSSIER_TEXTES = os.environ.get("CLAUDE_DOCK_TEXTES") or "/DATA/Python/ClaudeConversationsTexte"
+AGE_MINIMAL = 3600
+BASE_BALOO = "/DATA/Documents/.AppsData/Baloo"
+CHAMPS_OUTIL = ("description", "command", "file_path", "path", "pattern", "url", "query")
+LONGUEUR_CHAMP = 300
+
+
+def texte_conversation(chemin):
+    """Le texte lisible d'un transcript : dossier, titre, puis chaque message tape et chaque
+    reponse, une ligne par message. Les retours d'outil (l'essentiel du volume) sont ignores."""
+    titre, dossier, morceaux = None, None, []
+    with open(chemin, "rb") as fichier:
+        for ligne in fichier:
+            if b'"tool_result"' in ligne or not (b'"user"' in ligne or b'"assistant"' in ligne
+                                                  or b'custom-title' in ligne):
+                continue
+            try:
+                entree = json.loads(ligne)
+            except ValueError:
+                continue
+            if not isinstance(entree, dict) or entree.get("isMeta"):
+                continue
+            genre = entree.get("type")
+            if genre == "custom-title" and entree.get("customTitle"):
+                titre = entree["customTitle"]
+            elif genre == "user":
+                dossier = dossier or entree.get("cwd")
+                texte = _texte_tape(entree.get("message"))
+                if texte:
+                    morceaux.append(texte)
+            elif genre == "assistant":
+                message = entree.get("message")
+                contenu = message.get("content") if isinstance(message, dict) else None
+                for m in contenu if isinstance(contenu, list) else ():
+                    if not isinstance(m, dict):
+                        continue
+                    if m.get("type") == "text" and m.get("text"):
+                        morceaux.append(" ".join(m["text"].split()))
+                    elif m.get("type") == "tool_use" and isinstance(m.get("input"), dict):
+                        # Fichier touche, commande lancee : « la conversation ou j'ai modifie X ».
+                        # Borne : une commande peut porter un script entier en heredoc.
+                        champs = [str(m["input"][k])[:LONGUEUR_CHAMP]
+                                  for k in CHAMPS_OUTIL if m["input"].get(k)]
+                        if champs:
+                            morceaux.append(" ".join(" ".join(champs).split()))
+    return "\n".join([dossier or "", titre or ""] + morceaux) + "\n"
+
+
+def extraire_textes(destination=DOSSIER_TEXTES, age_minimal=AGE_MINIMAL, maintenant=None,
+                    racines=None):
+    """Ecrit `<id>.txt` pour chaque transcript immobile depuis `age_minimal` secondes et dont le
+    texte est absent ou plus ancien (sa date est recopiee sur le .txt : egalite = a jour).
+    Ecriture atomique par `<id>.txt.tmp`, nom exclu de Baloo (`*.tmp`, filtre KDE par defaut).
+    Rend (ecrits, a_jour, trop_recents)."""
+    maintenant = time.time() if maintenant is None else maintenant
+    os.makedirs(destination, exist_ok=True)
+    par_id = {}
+    for r, motif in (racines if racines is not None else racines_des_projets()):
+        for c in glob.glob(os.path.join(r, motif)):
+            par_id.setdefault(os.path.basename(c), c)
+    ecrits = a_jour = recents = 0
+    for nom, source in par_id.items():
+        try:
+            date = os.path.getmtime(source)
+        except OSError:
+            continue
+        if maintenant - date < age_minimal:
+            recents += 1
+            continue
+        cible = os.path.join(destination, os.path.splitext(nom)[0] + ".txt")
+        try:
+            if os.path.getmtime(cible) == date:
+                a_jour += 1
+                continue
+        except OSError:
+            pass
+        try:
+            texte = texte_conversation(source)
+            with open(cible + ".tmp", "w", encoding="utf-8") as f:
+                f.write(texte)
+            os.utime(cible + ".tmp", (date, date))
+            os.replace(cible + ".tmp", cible)
+            ecrits += 1
+        except Exception:                        # noqa: BLE001 - illisible ou corrompu : on
+            continue                             # passe au suivant, au prochain passage
+    return ecrits, a_jour, recents
+
+
+def _baloosearch(mots, dossier, limite=100000):
+    """Les ids que Baloo trouve sous `dossier`, ou None si Baloo n'a pas pu repondre."""
+    env = dict(os.environ)
+    # Compte isole : son ~/.local/share/baloo n'existe pas, l'index est lu a sa vraie place.
+    if not os.path.exists(os.path.expanduser("~/.local/share/baloo/index")) \
+            and os.path.exists(os.path.join(BASE_BALOO, "index")):
+        env.setdefault("BALOO_DB_PATH", BASE_BALOO)
+    try:
+        sortie = subprocess.run(["baloosearch6", "-l", str(limite), "-d", dossier] + mots,
+                                capture_output=True, text=True, timeout=10, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if sortie.returncode != 0:
+        return None
+    return {os.path.basename(l)[:-4] for l in sortie.stdout.splitlines() if l.endswith(".txt")}
+
+
+def _chercher_dans_les_textes(mots, dossier):
+    trouves = set()
+    for c in glob.glob(os.path.join(dossier, "*.txt")):
+        try:
+            with open(c, encoding="utf-8", errors="replace") as f:
+                texte = f.read().casefold()
+        except OSError:
+            continue
+        if all(m in texte for m in mots):
+            trouves.add(os.path.basename(c)[:-4])
+    return trouves
+
+
+def chercher_contenu(texte, dossier=DOSSIER_TEXTES):
+    """Les ids des conversations dont le TEXTE contient tous les mots. Baloo d'abord (une
+    fraction de seconde) ; s'il ne rend rien ou ne repond pas, lecture des textes extraits
+    (index en retard, Baloo absent). Les conversations de la derniere heure n'y sont pas."""
+    mots = texte.casefold().split()
+    if not mots or not os.path.isdir(dossier):
+        return set()
+    trouves = _baloosearch(mots, dossier)
+    if trouves:
+        return trouves
+    # Rien : vraie absence, ou dossier pas (encore) indexe ? Chaque texte commence par son dossier,
+    # « /DATA/... » : si Baloo ne connait aucun fichier contenant « data » ici, il ne l'a pas indexe,
+    # et l'on lit les textes (plusieurs secondes sur /DATA chiffre, mesure du 11/12/2026).
+    if trouves is not None and _baloosearch(["data"], dossier, limite=1):
+        return set()
+    return _chercher_dans_les_textes(mots, dossier)
+
+
+def lancer_extraction(destination=DOSSIER_TEXTES):
+    """Met a jour les textes dans un processus a part, en basse priorite (le dock ne fige pas,
+    pas de GIL partage) ; un verrou empeche deux passages simultanes. Rend le processus, ou None
+    si le dossier parent n'existe pas (machine sans /DATA/Python)."""
+    if not os.path.isdir(os.path.dirname(destination.rstrip("/"))):
+        return None
+    racine = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = dict(os.environ, CLAUDE_DOCK_TEXTES=destination,
+               PYTHONPATH=os.pathsep.join(filter(None, [racine, os.environ.get("PYTHONPATH")])))
+    try:
+        processus = subprocess.Popen([sys.executable, "-m", "spyder_claude.autonome.historique"],
+                                     env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+    except OSError:
+        return None
+    try:                                         # pas de preexec_fn : le dock a plusieurs fils
+        os.setpriority(os.PRIO_PROCESS, processus.pid, 19)
+    except OSError:
+        pass
+    return processus
+
+
+def _extraire_sous_verrou(destination=DOSSIER_TEXTES):
+    import fcntl
+    os.makedirs(destination, exist_ok=True)
+    with open(os.path.join(destination, ".extraction.lock"), "w") as verrou:
+        try:
+            fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None                          # un autre passage est en cours
+        return extraire_textes(destination)
+
+
 class DialogueHistorique(QDialog):
     """Champ de recherche + liste ; Entree ou double-clic choisit. `choisie()` rend la
     conversation retenue (dict de `lire_conversation`) ou None. Avec `charger` (fonction qui
     rend la liste), la lecture se fait dans un fil a part : la fenetre s'ouvre tout de suite."""
 
+    # Lance l'extraction des textes a l'ouverture du dock reel (charger=...), pas dans les tests.
+    EXTRAIRE = True
+
     def __init__(self, liste=(), parent=None, charger=None):
         super().__init__(parent)
+        self._par_contenu, self._contenu_pour = set(), ""
+        self._recherche_contenu = None           # fil de chercher_contenu en cours
+        if charger is not None and self.EXTRAIRE:
+            lancer_extraction()
         self.setWindowTitle("Historique des conversations")
         self.resize(900, 560)
         self._liste = list(liste)
@@ -201,7 +389,7 @@ class DialogueHistorique(QDialog):
             self._sonde.timeout.connect(self._sonder)
             self._sonde.start(100)
         self.recherche = QLineEdit(self)
-        self.recherche.setPlaceholderText("Rechercher (titre, premier message, dossier)…")
+        self.recherche.setPlaceholderText("Rechercher (titre, premier message, dossier ; contenu apres une pause)…")
         self.recherche.setClearButtonEnabled(True)
         self.resultats = QListWidget(self)
         boutons = QDialogButtonBox(QDialogButtonBox.Open | QDialogButtonBox.Cancel, self)
@@ -212,11 +400,50 @@ class DialogueHistorique(QDialog):
         disposition.addWidget(self.resultats)
         disposition.addWidget(boutons)
         self.recherche.textChanged.connect(self._remplir)
+        # [CLA-44] Contenu : apres 400 ms sans frappe, dans un fil ; resultat ajoute a la liste.
+        self._attente_contenu = QTimer(self)
+        self._attente_contenu.setSingleShot(True)
+        self._attente_contenu.setInterval(400)
+        self._attente_contenu.timeout.connect(self._lancer_recherche_contenu)
+        self.recherche.textChanged.connect(lambda _t: self._attente_contenu.start())
+        self._sonde_contenu = QTimer(self)
+        self._sonde_contenu.timeout.connect(self._sonder_contenu)
         self.recherche.returnPressed.connect(self._accepter_si_choix)
         boutons.accepted.disconnect()
         boutons.accepted.connect(self._accepter_si_choix)
         self.resultats.itemActivated.connect(lambda _element: self.accept())
         self._remplir("")
+
+    def _lancer_recherche_contenu(self):
+        texte = self.recherche.text().strip()
+        if len(texte) < 3 or texte == self._contenu_pour or self._recherche_contenu is not None:
+            return                               # une seule a la fois : relancee a sa fin
+        recu = []
+        fil = threading.Thread(target=lambda: recu.append(chercher_contenu(texte)), daemon=True)
+        self._recherche_contenu = (texte, fil, recu)
+        fil.start()
+        self._sonde_contenu.start(100)
+
+    def _sonder_contenu(self):
+        if self._recherche_contenu is None:
+            self._sonde_contenu.stop()
+            return
+        texte, fil, recu = self._recherche_contenu
+        if fil.is_alive():
+            return
+        self._sonde_contenu.stop()
+        self._recherche_contenu = None
+        if texte == self.recherche.text().strip():      # frappe entre-temps : resultat perime
+            self._par_contenu, self._contenu_pour = (recu[0] if recu else set()), texte
+            self._remplir(self.recherche.text())
+        else:
+            self._lancer_recherche_contenu()
+
+    def attendre_la_recherche(self):
+        """Pour les tests : attend la fin d'une recherche par contenu et l'applique."""
+        if self._recherche_contenu is not None:
+            self._recherche_contenu[1].join()
+            self._sonder_contenu()
 
     def _sonder(self):
         if self._fil is not None and not self._fil.is_alive():
@@ -238,7 +465,12 @@ class DialogueHistorique(QDialog):
             self.resultats.addItem(QListWidgetItem("Chargement des conversations…"))
             self.resultats.item(0).setFlags(Qt.NoItemFlags)
             return
-        for conversation in filtrer(self._liste, texte):
+        retenues = filtrer(self._liste, texte)
+        if self._par_contenu and texte.strip() == self._contenu_pour:
+            deja = {c["id"] for c in retenues}
+            retenues += [c for c in self._liste
+                         if c["id"] in self._par_contenu and c["id"] not in deja]
+        for conversation in retenues:
             date = time.strftime("%d/%m/%Y %H:%M", time.localtime(conversation["date"]))
             # Une ligne par conversation, « depot/titre » (demandes du professeur, 10/12/2026
             # 19:14-19:15) : le dossier par son seul nom, son chemin entier dans la bulle d'aide.
@@ -262,3 +494,7 @@ class DialogueHistorique(QDialog):
         self.attendre_le_chargement()
         element = self.resultats.currentItem()
         return element.data(Qt.UserRole) if element is not None else None
+
+
+if __name__ == "__main__":
+    _extraire_sous_verrou(os.environ.get("CLAUDE_DOCK_TEXTES") or DOSSIER_TEXTES)
