@@ -2190,8 +2190,16 @@ class FenetreClaude(QMainWindow):
         connu = vue in self._etats
         self._etats[vue] = etat
         self._appliquer_etat(vue, etat)
-        if (etat == "waiting" and connu
-                and (self.isMinimized() or not self.isActiveWindow())):
+        if etat != "waiting":
+            return
+        au_fond = self.isMinimized() or not self.isActiveWindow()
+        # [CLA-37] : la decision se trace, une ligne par passage en attente (dictee.log).
+        etat_instances.tracer_dictee(
+            "dock autonome : %s en attente - connu=%s reduit=%s active=%s etat=%s -> %s"
+            % (self._identifiants.get(vue), connu, self.isMinimized(),
+               self.isActiveWindow(), self.windowState(),
+               "bulle" if connu and au_fond else "pas de bulle"))
+        if connu and au_fond:
             self._notifier_l_attente(vue)
 
     def _notifier_l_attente(self, vue):
@@ -2208,7 +2216,14 @@ class FenetreClaude(QMainWindow):
         processus = QProcess(self)
         processus.readyReadStandardOutput.connect(
             lambda p=processus, v=vue: self._lire_la_notification(p, v))
+        processus.finished.connect(
+            lambda code, *_ignore, p=processus: code and etat_instances.tracer_dictee(
+                "dock autonome : notify-send a rendu %s : %s" % (code, bytes(
+                    p.readAllStandardError()).decode(errors="replace").strip())))
         processus.finished.connect(processus.deleteLater)
+        processus.errorOccurred.connect(
+            lambda *_ignore, p=processus: etat_instances.tracer_dictee(
+                "dock autonome : notify-send impossible : %s" % p.errorString()))
         processus.errorOccurred.connect(processus.deleteLater)   # notify-send absent : pas de finished
         processus.start("notify-send", arguments)
         return arguments
