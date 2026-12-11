@@ -56,7 +56,7 @@ from qtpy.QtWidgets import (QApplication, QDockWidget, QFileDialog,QGraphicsOpac
                             QTabBar, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from spyder_claude import etat_instances, usage
-from spyder_claude.autonome import apercu, historique
+from spyder_claude.autonome import apercu, filtre_depots, historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
 from spyder_claude.saisie import TemoinDeSaisie, clavier_protege
@@ -391,6 +391,9 @@ class FenetreClaude(QMainWindow):
             "SmartOS", "claude-dock")
         self._dossier = (dossier or self._reglages.value("dossier", "")
                          or os.path.expanduser("~"))
+        # [CLA-46] Depots masques (filtre d'affichage) et combobox qui le pilotent.
+        self._masques = filtre_depots.lire_masques(self._reglages)
+        self._combos_depots = []
         # Reglage d'abord, puis la police de l'editeur de SmartPythonEditor (celle que le
         # panneau passe au terminal dans Spyder), puis None : VueKonsole prend le profil.
         famille, taille = police_de_l_editeur()
@@ -507,12 +510,16 @@ class FenetreClaude(QMainWindow):
             bouton.setToolTip(infobulle)
             bouton.clicked.connect(lambda checked=False, r=rappel: r())
             rangee.addWidget(bouton)
+        # [CLA-46] A cote du « + » qu'il filtre ; les boutons de fenetre restent au bout.
+        rangee.addWidget(self._fabriquer_combo_depots(coin))
         for bouton in revue + vocaux + de_fenetre:
             rangee.addWidget(bouton)
         # La feuille de Spyder porte ses QToolButton a 44 x 44 : tous a la taille des
         # boutons de fenetre (11/10/2026 : « les boutons sont 2x trop grands en vue onglets »).
         for i in range(rangee.count()):
-            rangee.itemAt(i).widget().setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
+            widget = rangee.itemAt(i).widget()
+            if not isinstance(widget, filtre_depots.ComboDepots):   # [CLA-46] la sienne
+                widget.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
         self._onglets.setCornerWidget(coin, Qt.TopRightCorner)
         disposition.addWidget(self._onglets)
 
@@ -525,8 +532,10 @@ class FenetreClaude(QMainWindow):
         revue, vocaux, de_fenetre = self._fabriquer_boutons_de_titre(self._mosaique)
         for bouton in revue + vocaux + de_fenetre:
             bouton.hide()
+        combo = self._fabriquer_combo_depots(self._mosaique)   # [CLA-46] meme rangee
+        combo.hide()
         self._mosaique._boutons_de_titre = (
-            self._mosaique._bouton_nouveau, self._mosaique._bouton_disposition,
+            self._mosaique._bouton_nouveau, self._mosaique._bouton_disposition, combo,
             *revue, *vocaux, *de_fenetre)
         self._mosaique._bouton_reduire.hide()
         # Tout en haut, a la meme hauteur : « + » et grille perdent leurs 44 x 44 pour la
@@ -534,7 +543,8 @@ class FenetreClaude(QMainWindow):
         # (11/10/2026 : « tout aligner en haut, et enlever la marge au dessus des titres »).
         self._mosaique.hauteur_bandeau = 0
         for bouton in self._mosaique._boutons_de_titre:
-            bouton.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
+            if bouton is not combo:
+                bouton.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
         self._mosaique.poser_icone_disposition(self._icone("mdi.tab", hflip=True))
         self._mosaique.poser_icone_nouveau(self._icone("mdi.plus"))
         self._mosaique.poser_icone_fermer(self._icone("mdi.close"))
@@ -644,7 +654,7 @@ class FenetreClaude(QMainWindow):
                             "spyder_konsole, puis relancer claude-dock.")
             return None
         self._retirer_etat_vide()
-        dossier = dossier or self._dossier
+        dossier = dossier or self.dossier_par_defaut()
         identifiant = uuid.uuid4().hex[:12]
         variables = etat_instances.variables_de_session(identifiant, os.getpid())
 
@@ -658,7 +668,9 @@ class FenetreClaude(QMainWindow):
             self._mosaique.disposer(self._elements())
             self._rafraichir_letat_affiche()
         else:
-            self._onglets.setCurrentIndex(self._ajouter_onglet(vue))
+            index = self._ajouter_onglet(vue)
+            if not self._est_masquee(vue):    # [CLA-46] masquee : elle tourne, sans se montrer
+                self._onglets.setCurrentIndex(index)
 
         vue.sig_titre.connect(lambda texte, v=vue: self._titre_change(v, texte))
         vue.sig_sortie.connect(lambda v=vue: self._relancer_calme(v))
@@ -680,10 +692,67 @@ class FenetreClaude(QMainWindow):
 
     # ------------------------------------------------------------------ le « + »
 
-    def dossiers_proposes(self):
+    def dossiers_proposes(self, tous=False):
         """Les dossiers du menu du « + » : ceux des onglets ouverts, dans leur ordre, puis
         ceux des sessions memorisees, puis le dossier par defaut ; sans doublon ni dossier
-        disparu."""
+        disparu. [CLA-46] Sans les depots masques, sauf `tous` (la combobox)."""
+        dossiers = self._dossiers_connus()
+        return dossiers if tous else filtre_depots.filtrer(dossiers, self._masques)
+
+    def dossier_par_defaut(self):
+        """[CLA-46] Le dossier par defaut, ou, s'il est masque, le premier depot affiche."""
+        if not filtre_depots.est_masque(self._dossier, self._masques):
+            return self._dossier
+        affiches = self.dossiers_proposes()
+        return affiches[0] if affiches else self._dossier
+
+    # ------------------------------------------------------------------ [CLA-46] filtre
+
+    def _fabriquer_combo_depots(self, parent):
+        combo = filtre_depots.ComboDepots(
+            lambda: self.dossiers_proposes(tous=True), lambda: self._masques,
+            lambda: filtre_depots.lire_jeux(self._reglages), parent)
+        # Deux boutons de large (« 3/5 » et la fleche) : plus large, il ecrase les onglets
+        # d'un dock etroit et la croix du dernier sort de son onglet (TestRendu, 500 px).
+        combo.setFixedSize(2 * self.COTE_BOUTON, self.COTE_BOUTON)
+        combo.sig_masques.connect(self.poser_masques)
+        combo.sig_enregistrer.connect(
+            lambda nom, coches: filtre_depots.enregistrer_jeu(self._reglages, nom, coches))
+        self._combos_depots.append(combo)
+        return combo
+
+    def _est_masquee(self, vue):
+        return filtre_depots.est_masque(self._dossiers.get(vue), self._masques)
+
+    def _vues_affichees(self):
+        return [vue for vue in self._vues if not self._est_masquee(vue)]
+
+    def poser_masques(self, masques):
+        """Le filtre change : memorise, puis applique aux onglets ou a la mosaique. Les
+        sessions masquees continuent de tourner (registre, voix, dictee inchanges)."""
+        self._masques = {d for d in map(filtre_depots.normaliser, masques) if d}
+        filtre_depots.ecrire_masques(self._reglages, self._masques)
+        barre = self._onglets.tabBar()
+        for vue in self._vues:
+            index = self._onglet_de(vue)
+            if index >= 0:
+                barre.setTabVisible(index, not self._est_masquee(vue))
+        if self._en_mosaique and not self._vues_affichees():
+            # Mosaique vide = plus de « + » ni de combo (portes par une cellule) : retour aux
+            # onglets, ou la combo du coin reste (relecteur W129).
+            self._revenir_aux_onglets()
+        elif self._en_mosaique:
+            self._mosaique.disposer(self._elements())
+            self._rafraichir_letat_affiche()
+        elif self._vue_a(self._onglets.currentIndex()) in self._vues \
+                and self._est_masquee(self._vue_a(self._onglets.currentIndex())):
+            affichees = self._vues_affichees()
+            if affichees:
+                self._onglets.setCurrentIndex(self._onglet_de(affichees[0]))
+        for combo in self._combos_depots:
+            combo.reconstruire()
+
+    def _dossiers_connus(self):
         candidats = [self._dossiers.get(vue) for vue in self._vues]
         try:
             memorisees = json.loads(self._reglages.value(self.CLE_SESSIONS, "") or "[]")
@@ -793,6 +862,9 @@ class FenetreClaude(QMainWindow):
         dossier = QFileDialog.getExistingDirectory(self, "Dossier de la nouvelle session",
                                                    self._dossier)
         if dossier:
+            if filtre_depots.est_masque(dossier, self._masques):
+                # [CLA-46] choisi a la main : on veut le voir, il est recoche.
+                self.poser_masques(self._masques - {filtre_depots.normaliser(dossier)})
             self.ouvrir_session(dossier)
 
     # ------------------------------------------------------------------ menu de Dolphin
@@ -1355,6 +1427,8 @@ class FenetreClaude(QMainWindow):
             vue.show()
         index = self._onglets.addTab(emplacement, titre or "Claude")
         self._onglets.setTabToolTip(index, titre)
+        if self._est_masquee(vue):                  # [CLA-46]
+            self._onglets.tabBar().setTabVisible(index, False)
         coin = CoinOnglet(self._onglets.tabBar(), self._fermer_par_coin,
                           self._icone("mdi.close"),
                           self._theme and self._theme["palette"].COLOR_BACKGROUND_6)
@@ -1651,7 +1725,7 @@ class FenetreClaude(QMainWindow):
             vue.deleteLater()
             if emplacement is not None:
                 emplacement.deleteLater()
-            if self._vues:
+            if self._vues_affichees():                 # [CLA-46] pas une mosaique vide
                 self._mosaique.disposer(self._elements())
                 self._rafraichir_letat_affiche()
                 return
@@ -1669,6 +1743,11 @@ class FenetreClaude(QMainWindow):
             if emplacement is not None:
                 emplacement.deleteLater()
         self._rouvrir_si_vide()
+        if self._vues and not self._vues_affichees() \
+                and not filtre_depots.est_masque(self.dossier_par_defaut(), self._masques):
+            # [CLA-46] La derniere session affichee fermee, il ne reste que des cachees :
+            # comme sans filtre, jamais rien a l'ecran (relecteur W129).
+            self.ouvrir_session()
 
     def _rouvrir_si_vide(self):
         """Jamais zero session ; garde-fou contre la relance en boucle d'un shell casse."""
@@ -1717,7 +1796,7 @@ class FenetreClaude(QMainWindow):
     # ------------------------------------------------------------------ mosaique
 
     def _elements(self):
-        return [(vue, self._titres.get(vue, "")) for vue in self._vues]
+        return [(vue, self._titres.get(vue, "")) for vue in self._vues_affichees()]
 
     def _suivre_l_ordre_des_onglets(self, *_ignore):
         """Un onglet tire a la souris (`setMovable`) : `_vues` prend l'ordre de la barre.
@@ -1769,7 +1848,7 @@ class FenetreClaude(QMainWindow):
 
     def _basculer_mosaique(self, actif=None):
         actif = (not self._en_mosaique) if actif is None else bool(actif)
-        if actif == self._en_mosaique or (actif and not self._vues):
+        if actif == self._en_mosaique or (actif and not self._vues_affichees()):
             return
         # Les vues changent de parent une a une : le focus saute a chaque fois, et chaque
         # saut reposait le cadre de TOUTES les vues (8 fois, 6 s a 20 sessions, mesure du
@@ -1828,10 +1907,10 @@ class FenetreClaude(QMainWindow):
         self._retirer_etat_vide()
         self._onglets.hide()
         self._mosaique.show()
-        if [cellule.vue for cellule in self._mosaique.cellules()] != self._vues:
+        if [cellule.vue for cellule in self._mosaique.cellules()] != self._vues_affichees():
             self._mosaique.disposer(self._elements())
         else:   # les titres ont pu changer en onglets
-            for vue in self._vues:
+            for vue in self._vues_affichees():
                 self._mosaique.poser_titre(vue, self._titres.get(vue, ""))
         self._rafraichir_letat_affiche()
 
@@ -1862,6 +1941,9 @@ class FenetreClaude(QMainWindow):
             for vue in self._vues:
                 self._ajouter_onglet(vue)
         self._onglets.show()
+        if active is None or self._est_masquee(active):         # [CLA-46]
+            affichees = self._vues_affichees()
+            active = affichees[0] if affichees else active
         courant = max(0, self._onglet_de(active)) if active is not None else 0
         self._en_mosaique = False
         if self._onglets.count():
@@ -2311,6 +2393,9 @@ class FenetreClaude(QMainWindow):
         for vue, identifiant_vue in self._identifiants.items():
             if identifiant_vue != identifiant:
                 continue
+            if self._est_masquee(vue):
+                # [CLA-46] depot masque : la session parle, mais ne prend pas le clavier.
+                return False
             if not self._en_mosaique:
                 index = self._onglet_de(vue)
                 if index >= 0:

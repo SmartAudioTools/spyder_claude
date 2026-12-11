@@ -28,6 +28,7 @@ from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
 APP = QApplication.instance() or QApplication([])
 
 from spyder_claude import etat_instances, saisie, usage  # noqa: E402
+from spyder_claude.autonome import filtre_depots  # noqa: E402
 from spyder_claude.autonome.fenetre import (FenetreClaude,  # noqa: E402
                                             dossier_de_la_ligne_de_commande,
                                             demande_de_la_ligne_de_commande)
@@ -1113,19 +1114,23 @@ class TestTitre(Banc):
         self.assertTrue(f.windowFlags() & Qt.FramelessWindowHint)
         self.assertEqual(self.rangee(f)[:2], ["Ouvrir une instance Claude",
                                               "Afficher les instances en mosaïque"])
-        self.assertIn("TortoiseHg", self.rangee(f)[2])
-        self.assertIn("Aperçu", self.rangee(f)[3])
-        self.assertTrue(self.rangee(f)[4].startswith(("Son :", "Silence total")))   # [CLA-21]
-        self.assertIn("dictée", self.rangee(f)[5])
-        self.assertEqual(self.rangee(f)[6:], ["Réduire", "Agrandir / restaurer", "Fermer"])
+        self.assertTrue(self.rangee(f)[2].startswith("Dépôts affichés"))   # [CLA-46]
+        self.assertIn("TortoiseHg", self.rangee(f)[3])
+        self.assertIn("Aperçu", self.rangee(f)[4])
+        self.assertTrue(self.rangee(f)[5].startswith(("Son :", "Silence total")))   # [CLA-21]
+        self.assertIn("dictée", self.rangee(f)[6])
+        self.assertEqual(self.rangee(f)[7:], ["Réduire", "Agrandir / restaurer", "Fermer"])
         mosaique = f._mosaique._boutons_de_titre
         self.assertEqual(mosaique[:2], (f._mosaique._bouton_nouveau,
                                         f._mosaique._bouton_disposition))
         self.assertEqual([b.toolTip() for b in mosaique[2:]], self.rangee(f)[2:])
         # Tous de la meme taille, et pas de bandeau au-dessus des onglets de cellule.
-        self.assertEqual({(b.width(), b.height()) for b in mosaique}, {(24, 24)})
+        # [CLA-46] sauf la combobox des depots : meme hauteur, sa largeur.
+        self.assertEqual({(b.width(), b.height()) for b in mosaique if b is not mosaique[2]},
+                         {(24, 24)})
+        self.assertEqual((mosaique[2].width(), mosaique[2].height()), (48, 24))
         coin = f._onglets.cornerWidget().layout()
-        self.assertEqual({(coin.itemAt(i).widget().width(), coin.itemAt(i).widget().height()) for i in range(coin.count())},
+        self.assertEqual({(coin.itemAt(i).widget().width(), coin.itemAt(i).widget().height()) for i in range(coin.count()) if i != 2},
                          {(24, 24)})
         # Le coin couvre toute la barre, rangee en haut : Qt le cale sinon contre le bas.
         barre = f._onglets.tabBar().sizeHint().height()
@@ -1455,7 +1460,7 @@ class TestRevueDesChangements(Banc):
         f = self.fenetre()
         f.ouvrir_session(self.depot)
         coin = f._onglets.cornerWidget(Qt.TopRightCorner).layout()
-        bouton = coin.itemAt(2).widget()
+        bouton = coin.itemAt(3).widget()      # [CLA-46] la combobox est en 2
         bouton.click()
         self.assertEqual(len(self.lancements), 1)
 
@@ -1855,6 +1860,111 @@ class TestSaisieGardeLeClavier(Banc):
         f.relire_le_registre()
         APP.processEvents()
         self.assertEqual(self.clavier(f), [b])
+
+
+class TestFiltreDesDepots(Banc):
+    """[CLA-46] Un seul dock, depots coches (le professeur, 11/12/2026 00:25, « Un seul +
+    cases ») : le filtre cache sessions, conversations passees et choix du « + », sans
+    fermer aucune session."""
+
+    def depot(self, nom):
+        dossier = os.path.join(self.temporaire, nom)
+        os.makedirs(dossier, exist_ok=True)
+        return dossier
+
+    def fenetre_a_trois(self):
+        f = self.fenetre(commande="claude -r")
+        self.pro, self.perso = self.depot("Prof"), self.depot("MAO")
+        self.vues = [f.ouvrir_session(self.pro), f.ouvrir_session(self.perso),
+                     f.ouvrir_session(self.pro)]
+        return f
+
+    def visibles(self, f):
+        barre = f._onglets.tabBar()
+        return [f._vue_a(i) for i in range(barre.count()) if barre.isTabVisible(i)]
+
+    def test_decocher_cache_les_onglets_sans_fermer_et_se_memorise(self):
+        f = self.fenetre_a_trois()
+        f.poser_masques({self.perso + "/"})
+        self.assertEqual(self.visibles(f), [self.vues[0], self.vues[2]])
+        self.assertEqual(f.sessions(), self.vues)               # rien de ferme
+        self.assertEqual(self.vues[1].arrets, [])
+        self.assertNotEqual(f.vue_courante(), self.vues[1])
+        self.assertIs(f.activer_session(f._identifiants[self.vues[1]]), False)
+        self.assertIn(self.perso, f.dossiers_proposes(tous=True))
+        self.assertNotIn(self.perso, f.dossiers_proposes())    # « + » et historique
+        relu = filtre_depots.lire_masques(QSettings(self.chemin_reglages, QSettings.IniFormat))
+        self.assertEqual(relu, {self.perso})
+        f.poser_masques(set())
+        self.assertEqual(self.visibles(f), self.vues)
+
+    def test_mosaique_ne_dispose_que_les_affichees(self):
+        f = self.fenetre_a_trois()
+        f.basculer_mosaique(True)
+        f.poser_masques({self.pro})
+        self.assertEqual([c.vue for c in f._mosaique.cellules()], [self.vues[1]])
+        f.basculer_mosaique(False)
+        self.assertEqual(self.visibles(f), [self.vues[1]])
+        self.assertEqual(f.vue_courante(), self.vues[1])
+
+    def test_session_ouverte_dans_un_depot_masque_reste_cachee(self):
+        f = self.fenetre_a_trois()
+        f.poser_masques({self.perso})
+        courante = f.vue_courante()
+        vue = f.ouvrir_session(self.perso)                       # reprise, menu de Dolphin
+        self.assertIn(vue, f.sessions())
+        self.assertNotIn(vue, self.visibles(f))
+        self.assertEqual(f.vue_courante(), courante)
+
+    def test_defaut_du_plus_masque_prend_le_premier_affiche(self):
+        f = self.fenetre_a_trois()
+        f.poser_masques({self.temporaire})                       # dossier par defaut
+        self.assertEqual(f.dossier_par_defaut(), self.pro)
+        f.poser_masques({self.temporaire, self.pro, self.perso})
+        self.assertEqual(f.dossier_par_defaut(), self.temporaire)   # rien d'affiche
+
+    def test_les_deux_combos_suivent_le_filtre(self):
+        f = self.fenetre_a_trois()
+        self.assertEqual(len(f._combos_depots), 2)               # onglets, mosaique
+        f._combos_depots[0].sig_masques.emit({self.perso})
+        for combo in f._combos_depots:
+            self.assertEqual(combo.currentText(), "2/3")
+        f._combos_depots[1].sig_enregistrer.emit("perso", [self.perso])
+        self.assertEqual(filtre_depots.lire_jeux(f._reglages), {"perso": [self.perso]})
+
+    def test_mosaique_jamais_vide(self):
+        """Relecteur W129 : mosaique sans cellule = plus de « + » ni de combo."""
+        f = self.fenetre_a_trois()
+        f.basculer_mosaique(True)
+        f.poser_masques({self.pro, self.perso})                  # tout decoche
+        self.assertFalse(f._en_mosaique)
+        f.poser_masques(set())
+        f.basculer_mosaique(True)
+        f.poser_masques({self.pro})
+        self.vues[1].terminer()                                  # derniere affichee
+        self.assertFalse(f._en_mosaique)
+        self.assertEqual(f.sessions()[:2], [self.vues[0], self.vues[2]])
+
+    def test_la_derniere_affichee_fermee_en_rouvre_une(self):
+        f = self.fenetre_a_trois()
+        f.poser_masques({self.pro})
+        self.vues[1].terminer()
+        neuve = f.sessions()[-1]
+        self.assertNotIn(neuve, self.vues)
+        self.assertEqual(self.visibles(f), [neuve])
+        self.assertEqual(f.vue_courante(), neuve)
+
+    def test_un_clic_n_efface_pas_le_masque_d_un_depot_absent(self):
+        f = self.fenetre_a_trois()
+        absent = self.depot("Ferme")
+        f.poser_masques({absent, self.perso})
+        self.assertNotIn(absent, f.dossiers_proposes(tous=True))
+        combo = f._combos_depots[0]
+        combo.reconstruire()
+        rangee = next(i for i in range(combo.model().rowCount())
+                      if combo.model().item(i).data(combo.ROLE_DEPOT) == self.perso)
+        combo.activer_ligne(rangee)                               # recoche perso
+        self.assertEqual(f._masques, {absent})
 
 
 if __name__ == "__main__":
