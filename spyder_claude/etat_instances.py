@@ -282,6 +282,34 @@ def saisie_en_cours(dossier=None, maintenant=None):
         return None
 
 
+def dictee_d_un_autre(dossier=None):
+    """Le PID de l'instance dont une dictee est ouverte (micro-ouvert present, dictee.inst),
+    si ce n'est pas celle qui parle (voix.pour) ; sinon None.
+
+    [CLA-41] le professeur, 10/12/2026 21:50 : « j'etais en train de te parler et le focus est
+    parti sur le worker 1241 » - seule la frappe protegeait le clavier, pas la dictee. La
+    dictee de la session qui parle (micro ouvert pendant sa voix, [CLA-40]) ne compte pas.
+
+    Temoin : micro-ouvert (micro REELLEMENT ouvert), pas dictee.pid, qui vit jusqu'au bilan de
+    fin (jusqu'a 30 s apres le texte remis) et retiendrait le clavier sans raison.
+    """
+    dossier = dossier or dossier_etat()
+    if not os.path.exists(os.path.join(dossier, "micro-ouvert")):
+        return None
+    try:
+        with open(os.path.join(dossier, "dictee.inst"), encoding="utf-8") as fichier:
+            dicte = int(fichier.read().strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        with open(os.path.join(dossier, FICHIER_VOIX_POUR), encoding="utf-8") as fichier:
+            if int(fichier.read().strip()) == dicte:
+                return None
+    except (OSError, ValueError):
+        pass
+    return dicte
+
+
 def onglet_qui_parle(dossier=None):
     """L'identifiant d'onglet de l'instance dont la voix parle en ce moment, ou None.
 

@@ -2278,11 +2278,20 @@ class FenetreClaude(QMainWindow):
         parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
         notee, elle donne le clavier des que la saisie est close.
         """
-        if clavier_protege():   # [CLA-41] la souris qui bouge aussi
+        # [CLA-41] la souris qui bouge aussi, et la dictee d'une autre session (21:50)
+        if clavier_protege() or etat_instances.dictee_d_un_autre() is not None:
             # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
             # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
-            if etat_instances.onglet_qui_parle() is None:
-                self._parle_avant = None
+            parle = etat_instances.onglet_qui_parle()
+            if parle is None:
+                self._parle_avant = self._parle_retenu = None
+            elif parle != getattr(self, "_parle_avant", None) \
+                    and parle != getattr(self, "_parle_retenu", None):
+                # [CLA-41] trace du retard : une voix suivie 6 a 15 s apres son debut (21:39)
+                self._parle_retenu = parle
+                etat_instances.tracer_dictee(
+                    "dock autonome : voix de %s -> clavier RETENU (saisie=%s)"
+                    % (parle, etat_instances.saisie_en_cours() is not None))
             return
         cible = etat_instances.demande_de_focus()
         if cible:
@@ -2291,7 +2300,12 @@ class FenetreClaude(QMainWindow):
         if parle != getattr(self, "_parle_avant", None):
             self._parle_avant = parle
             if parle:
-                self.activer_session(parle)
+                # [CLA-41] trace : « le worker 1339 vient de me parler sans avoir le focus »
+                # (le professeur, 21:26), aucune saisie en cours, decision invisible jusque-la.
+                etat_instances.tracer_dictee(
+                    "dock autonome : voix de %s -> clavier %s (active=%s)"
+                    % (parle, "donne" if self.activer_session(parle) else "ONGLET INCONNU ICI",
+                       self.isActiveWindow()))
 
     def activer_session(self, identifiant):
         for vue, identifiant_vue in self._identifiants.items():
