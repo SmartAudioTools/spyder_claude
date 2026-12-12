@@ -282,31 +282,40 @@ def saisie_en_cours(dossier=None, maintenant=None):
         return None
 
 
-def dictee_d_un_autre(dossier=None):
+#: Age au-dela duquel un temoin micro-ouvert est perime : DUREE_MAX de claude-dictee.sh (300 s,
+#: ffmpeg -t) plus 30 s de marge. Une dictee tuee sans son trap laisse le temoin ; sans ce
+#: plafond, plus aucun clavier ne changerait de session jusqu'a la dictee suivante.
+MICRO_OUVERT_PLAFOND = 330
+
+
+def dictee_d_un_autre(vers=None, dossier=None):
     """Le PID de l'instance dont une dictee est ouverte (micro-ouvert present, dictee.inst),
-    si ce n'est pas celle qui parle (voix.pour) ; sinon None.
+    si le clavier irait a un AUTRE onglet que le sien (`vers`) ; sinon None.
 
-    [CLA-41] le professeur, 10/12/2026 21:50 : « j'etais en train de te parler et le focus est
-    parti sur le worker 1241 » - seule la frappe protegeait le clavier, pas la dictee. La
-    dictee de la session qui parle (micro ouvert pendant sa voix, [CLA-40]) ne compte pas.
+    Le clavier ne change pas tant qu'un micro est ouvert, sauf pour aller a la session
+    dictee elle-meme. [CLA-41] le professeur, 10/12/2026 21:50 : « j'etais en train de te
+    parler et le focus est parti sur le worker 1241 » ; [CLA-63] 12/12/2026 18:58 : « il y a
+    eu un changement de focus sur un autre worker alors que je suis en train de te parler
+    [...] Le changement de focus devrait au moins attendre la fermeture du micro. » Jusque-la
+    la dictee de la session qui parle (voix.pour) ne protegeait rien : une demande de
+    l'arbitre ou un fond rouge vers un TROISIEME onglet passait.
 
+    `vers` : identifiant d'onglet ; None = on ne sait pas ou irait le clavier, donc retenu.
     Temoin : micro-ouvert (micro REELLEMENT ouvert), pas dictee.pid, qui vit jusqu'au bilan de
-    fin (jusqu'a 30 s apres le texte remis) et retiendrait le clavier sans raison.
+    fin (jusqu'a 30 s apres le texte remis) et retiendrait le clavier sans raison ; ignore
+    au-dela de MICRO_OUVERT_PLAFOND.
     """
     dossier = dossier or dossier_etat()
-    if not os.path.exists(os.path.join(dossier, "micro-ouvert")):
-        return None
     try:
+        age = time.time() - os.path.getmtime(os.path.join(dossier, "micro-ouvert"))
         with open(os.path.join(dossier, "dictee.inst"), encoding="utf-8") as fichier:
             dicte = int(fichier.read().strip())
     except (OSError, ValueError):
         return None
-    try:
-        with open(os.path.join(dossier, FICHIER_VOIX_POUR), encoding="utf-8") as fichier:
-            if int(fichier.read().strip()) == dicte:
-                return None
-    except (OSError, ValueError):
-        pass
+    if age > MICRO_OUVERT_PLAFOND:
+        return None
+    if vers is not None and lire_instances(dossier).get(vers, {}).get("pid") == dicte:
+        return None
     return dicte
 
 

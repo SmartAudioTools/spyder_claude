@@ -1846,6 +1846,60 @@ class TestSaisieGardeLeClavier(Banc):
         APP.processEvents()
         self.assertEqual(self.clavier(f), [b])
 
+    def dicter_a(self, pid, age=0):
+        self.registre("micro-ouvert", "")
+        self.registre("dictee.inst", "%d\n" % pid)
+        if age:
+            chemin = os.path.join(etat_instances.dossier_etat(), "micro-ouvert")
+            os.utime(chemin, (time.time() - age,) * 2)
+
+    def test_micro_ouvert_retient_la_demande_de_l_arbitre(self):
+        """[CLA-63] le professeur, 12/12/2026 18:58 : « il y a eu un changement de focus sur un
+        autre worker alors que je suis en train de te parler [...] Le changement de focus devrait
+        au moins attendre la fermeture du micro. » Cas de 18:58:29 : dictee a la session qui
+        venait de parler (voix.pour = dictee.inst), demande de l'arbitre vers une autre."""
+        f, a, b = self.preparer()
+        self.registre("voix.pour", "%d\n" % (os.getpid() + 1))   # a parlait, dictee pour a
+        self.dicter_a(os.getpid() + 1)
+        etat_instances.deposer_demande_de_focus(f.identifiant_de(b))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+        os.remove(os.path.join(etat_instances.dossier_etat(), "micro-ouvert"))   # micro ferme
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def test_micro_ouvert_retient_la_voix_d_une_autre_session(self):
+        """[CLA-41] 10/12/2026 21:50 : la voix de b attend la fin de la dictee a a."""
+        f, a, b = self.preparer()
+        self.dicter_a(os.getpid() + 1)
+        self.parler_pour_b()
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+        os.remove(os.path.join(etat_instances.dossier_etat(), "micro-ouvert"))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def test_micro_ouvert_laisse_aller_le_clavier_a_la_session_dictee(self):
+        f, a, b = self.preparer()
+        self.dicter_a(os.getpid())                 # dictee pour b, qui parle
+        self.parler_pour_b()
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def test_micro_ouvert_perime_ne_retient_plus(self):
+        """Dictee tuee sans son trap : au-dela du plafond, le temoin ne compte plus."""
+        f, a, b = self.preparer()
+        self.dicter_a(os.getpid() + 1, age=etat_instances.MICRO_OUVERT_PLAFOND + 5)
+        etat_instances.deposer_demande_de_focus(f.identifiant_de(b))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
     def test_locuteur_qui_se_tait_pendant_la_saisie_puis_reparle(self):
         f, a, b = self.preparer()
         self.parler_pour_b()

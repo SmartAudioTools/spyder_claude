@@ -1641,7 +1641,8 @@ class FenetreClaude(QMainWindow):
         if pid_shell > 0 and vue.pid_premier_plan() == pid_shell:
             self._arreter_relance(vue)
             self._lancer(vue, self._commande_nouvelle_session(suivi[2]))
-            if not clavier_protege():   # [CLA-41] relance automatique
+            if not clavier_protege() and etat_instances.dictee_d_un_autre(
+                    vers=self._identifiants.get(vue)) is None:   # [CLA-41] relance, [CLA-63]
                 vue.setFocus()
             return
         suivi[1] += self.PERIODE_RELANCE
@@ -2286,7 +2287,8 @@ class FenetreClaude(QMainWindow):
             # prenait le clavier a celle ou le professeur tape (« le focus change encore alors
             # que je suis en train d'ecrire a une session », 10/12/2026 18:12). Meme garde que
             # _donner_le_clavier ([CLA-28]) ; l'onglet rouge reste visible.
-            if etat == "waiting" and not clavier_protege():
+            if etat == "waiting" and not clavier_protege() and etat_instances.dictee_d_un_autre(
+                    vers=self._identifiants.get(vue)) is None:   # [CLA-63] ni micro ouvert
                 self.activer_session(self._identifiants.get(vue))
 
     def _changer_etat(self, vue, etat):
@@ -2360,11 +2362,29 @@ class FenetreClaude(QMainWindow):
         parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
         notee, elle donne le clavier des que la saisie est close.
         """
-        # [CLA-41] la souris qui bouge aussi, et la dictee d'une autre session (21:50)
-        if clavier_protege() or etat_instances.dictee_d_un_autre() is not None:
+        # [CLA-41] la souris qui bouge aussi ; [CLA-63] micro ouvert : le clavier ne va
+        # qu'a la session dictee, la demande de l'arbitre attend la fermeture du micro.
+        protege = clavier_protege()
+        cible = etat_instances.demande_de_focus(consommer=False)
+        if cible:
+            dicte = etat_instances.dictee_d_un_autre(vers=cible)
+            if protege or dicte is not None:
+                if cible != getattr(self, "_cible_retenue", None):
+                    self._cible_retenue = cible
+                    etat_instances.tracer_dictee(
+                        "dock autonome : arbitre -> %s : clavier RETENU (saisie=%s dictee=%s)"
+                        % (cible, etat_instances.saisie_en_cours() is not None, dicte))
+            else:
+                etat_instances.demande_de_focus()
+                self._cible_retenue = None
+                etat_instances.tracer_dictee(
+                    "dock autonome : arbitre -> %s : clavier %s" % (
+                        cible, "donne" if self.activer_session(cible) else "ONGLET INCONNU ICI"))
+        parle = etat_instances.onglet_qui_parle()
+        dicte = etat_instances.dictee_d_un_autre(vers=parle) if parle else None
+        if protege or dicte is not None:
             # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
             # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
-            parle = etat_instances.onglet_qui_parle()
             if parle is None:
                 self._parle_avant = self._parle_retenu = None
             elif parle != getattr(self, "_parle_avant", None) \
@@ -2372,13 +2392,9 @@ class FenetreClaude(QMainWindow):
                 # [CLA-41] trace du retard : une voix suivie 6 a 15 s apres son debut (21:39)
                 self._parle_retenu = parle
                 etat_instances.tracer_dictee(
-                    "dock autonome : voix de %s -> clavier RETENU (saisie=%s)"
-                    % (parle, etat_instances.saisie_en_cours() is not None))
+                    "dock autonome : voix de %s -> clavier RETENU (saisie=%s dictee=%s)"
+                    % (parle, etat_instances.saisie_en_cours() is not None, dicte))
             return
-        cible = etat_instances.demande_de_focus()
-        if cible:
-            self.activer_session(cible)
-        parle = etat_instances.onglet_qui_parle()
         if parle != getattr(self, "_parle_avant", None):
             self._parle_avant = parle
             if parle:

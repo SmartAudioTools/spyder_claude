@@ -1852,17 +1852,23 @@ class PanneauClaude(PluginMainWidget):
         parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
         notee, elle donne le clavier des que la saisie est close.
         """
-        if clavier_protege():   # [CLA-41] la souris qui bouge aussi
+        # [CLA-41] la souris qui bouge aussi
+        if clavier_protege():
             # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
             # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
             if etat_instances.onglet_qui_parle() is None:
                 self._parle_avant = None
             return
-        cible = etat_instances.demande_de_focus()
-        if cible:
+        # [CLA-63] micro ouvert pour une autre session que la cible : demande non consommee,
+        # prise de parole non notee, toutes deux servies a la fermeture du micro.
+        cible = etat_instances.demande_de_focus(consommer=False)
+        if cible and etat_instances.dictee_d_un_autre(vers=cible) is None:
+            etat_instances.demande_de_focus()
             self.activer_session(cible)
         parle = etat_instances.onglet_qui_parle()
         if parle != getattr(self, "_parle_avant", None):
+            if parle and etat_instances.dictee_d_un_autre(vers=parle) is not None:
+                return
             self._parle_avant = parle
             if parle:
                 self.activer_session(parle)
