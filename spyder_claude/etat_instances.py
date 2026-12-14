@@ -223,6 +223,11 @@ def deposer_demande_de_focus(identifiant, dossier=None):
 #: Une ligne, le PID de l'instance dont l'onglet recoit la frappe. Le mtime date la
 #: derniere touche (rafraichi au plus une fois par seconde).
 FICHIER_SAISIE = "saisie.inst"
+#: [CLA-63] La souris qui bouge sur une session (pid), rafraichi au plus une fois par seconde :
+#: claude-voix.sh ne COMMENCE pas la voix d'une autre session tant qu'il a moins de 10 s (le
+#: professeur, 14/12/2026 19:05 : « soit la voix commence et elle prend le focus, soit elle ne
+#: commence pas et elle attend de pouvoir avoir le focus »). Ne coupe pas une voix en cours.
+FICHIER_SOURIS = "souris.inst"
 #: Au-dela, le temoin est perime : une ligne abandonnee ne bloque pas la voix plus longtemps.
 SAISIE_MAX = 45
 #: Rafraichissement du mtime au plus une fois par seconde : une touche = un stat, pas une ecriture.
@@ -232,10 +237,10 @@ FICHIER_VOIX_PID = "voix.pid"
 FICHIER_VOIX_POUR = "voix.pour"
 
 
-def poser_saisie(pid, dossier=None, maintenant=None):
-    """Pose ou rafraichit le temoin de saisie pour l'instance `pid`. Rend True s'il a ecrit."""
+def poser_saisie(pid, dossier=None, maintenant=None, fichier_temoin=FICHIER_SAISIE):
+    """Pose ou rafraichit le temoin de saisie (ou de souris) pour l'instance `pid`. Rend True s'il a ecrit."""
     dossier = dossier or dossier_etat()
-    chemin = os.path.join(dossier, FICHIER_SAISIE)
+    chemin = os.path.join(dossier, fichier_temoin)
     maintenant = time.time() if maintenant is None else maintenant
     try:
         with open(chemin, "r", encoding="utf-8", errors="replace") as fichier:

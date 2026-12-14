@@ -73,6 +73,24 @@ class TestTemoinDeSaisie(unittest.TestCase):
         self.touche(Qt.Key_Return)
         self.assertIsNone(self.micro())
 
+    def test_souris_pose_souris_inst_sans_prendre_le_micro(self):
+        """[CLA-63] La souris qui bouge pose souris.inst (la voix d'une autre session attend),
+        une fois par seconde au plus, et ne pose jamais saisie.inst (elle ne coupe aucune voix)."""
+        from qtpy.QtCore import QPointF
+        from qtpy.QtGui import QMouseEvent
+        chemin = os.path.join(self.registre, etat_instances.FICHIER_SOURIS)
+        self.vue.terminal.setMouseTracking(True)   # sans lui, Qt jette MouseMove avant les filtres
+        bouge = lambda: APP.sendEvent(self.vue.terminal, QMouseEvent(  # noqa: E731
+            QEvent.MouseMove, QPointF(1, 1), QPointF(1, 1), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        bouge()
+        with open(chemin) as fichier:
+            self.assertEqual(fichier.read().strip(), "4321")
+        self.assertIsNone(self.micro())
+        self.pid = 9999
+        bouge()   # moins d'une seconde apres : pas de nouvelle ecriture
+        with open(chemin) as fichier:
+            self.assertEqual(fichier.read().strip(), "4321")
+
     def test_maj_entree_est_un_saut_de_ligne(self):
         self.touche(Qt.Key_A, "a")
         self.touche(Qt.Key_Return, "\r", Qt.ShiftModifier)

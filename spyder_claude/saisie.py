@@ -112,6 +112,18 @@ class TemoinDeSaisie(QObject):
         if pid is not None:
             etat_instances.poser_saisie(pid, self._dossier)
 
+    def _poser_souris(self):
+        # [CLA-63] souris.inst : la voix d'une autre session attend au lieu de parler sans le
+        # focus. Une recherche du PID au plus par seconde (MouseMove arrive en rafale).
+        maintenant = time.monotonic()
+        if maintenant - self._etat.get("souris", 0.0) < 1.0:
+            return
+        self._etat["souris"] = maintenant
+        pid = self._pid_de_la_session()
+        if pid is not None:
+            etat_instances.poser_saisie(pid, self._dossier,
+                                        fichier_temoin=etat_instances.FICHIER_SOURIS)
+
     def clore(self):
         pid = self._etat["pid"]
         if pid is not None:
@@ -130,6 +142,7 @@ class TemoinDeSaisie(QObject):
         genre = evenement.type()
         if genre in _SOURIS:
             _derniere_souris["t"] = time.monotonic()
+            self._poser_souris()
         elif genre == QEvent.KeyPress:
             touche, mods = evenement.key(), evenement.modifiers()
             if touche_close_la_saisie(touche, mods):
