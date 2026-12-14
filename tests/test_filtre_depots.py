@@ -66,7 +66,9 @@ class TestCombo(unittest.TestCase):
     def rangee(self, texte):
         modele = self.combo.model()
         for i in range(modele.rowCount()):
-            if modele.item(i) is not None and modele.item(i).text().startswith(texte):
+            libelle = modele.item(i).text() if modele.item(i) is not None else ""
+            if libelle.lstrip(fd.COCHE + fd.DECOCHE + " ").startswith(texte) \
+                    or libelle.startswith(texte):          # [CLA-68] case dans le libelle
                 return i
         raise AssertionError(texte)
 

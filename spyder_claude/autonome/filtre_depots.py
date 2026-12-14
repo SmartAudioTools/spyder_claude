@@ -28,6 +28,11 @@ from qtpy.QtWidgets import QComboBox
 CLE_MASQUES = "depots_masques"
 CLE_JEUX = "jeux_de_depots"
 JEUX = ("pro", "perso")
+#: [CLA-68] La case est DANS le libelle : sous la feuille de Spyder, l'indicateur de
+#: Qt.CheckStateRole ne dessine rien pour un depot coche et un carre sombre a peine visible
+#: pour un decoche, que le professeur lisait comme une coche (filtre « inverse », 13/12/2026).
+COCHE = "\u2611"      # ☑
+DECOCHE = "\u2610"    # ☐
 
 
 def normaliser(dossier):
@@ -104,6 +109,7 @@ class ComboDepots(QComboBox):
 
     ROLE_DEPOT = Qt.UserRole + 1
     ROLE_ACTION = Qt.UserRole + 2
+    ROLE_COCHE = Qt.UserRole + 3     # [CLA-68] bool ; jamais Qt.CheckStateRole (cf. COCHE)
 
     def __init__(self, connus, masques, jeux, parent=None):
         super().__init__(parent)
@@ -153,12 +159,11 @@ class ComboDepots(QComboBox):
             modele.appendRow(ligne)
         self.insertSeparator(modele.rowCount())
         for dossier in connus:
-            ligne = QStandardItem(self._nom(dossier))
+            ligne = QStandardItem()
             ligne.setToolTip(dossier)
             ligne.setData(dossier, self.ROLE_DEPOT)
-            ligne.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-            ligne.setData(Qt.Unchecked if est_masque(dossier, masques) else Qt.Checked,
-                          Qt.CheckStateRole)
+            ligne.setFlags(Qt.ItemIsEnabled)
+            self._cocher(ligne, not est_masque(dossier, masques))
             modele.appendRow(ligne)
         self.insertSeparator(modele.rowCount())
         for nom in JEUX:
@@ -171,11 +176,19 @@ class ComboDepots(QComboBox):
     def _nom(dossier):
         return os.path.basename(dossier.rstrip("/")) or "/"
 
+    def _cocher(self, ligne, coche):
+        ligne.setData(bool(coche), self.ROLE_COCHE)
+        ligne.setText("%s %s" % (COCHE if coche else DECOCHE,
+                                 self._nom(ligne.data(self.ROLE_DEPOT))))
+
+    def _est_coche(self, ligne):
+        return bool(ligne.data(self.ROLE_COCHE))
+
     def coches(self):
         modele = self.model()
         return [modele.item(i).data(self.ROLE_DEPOT) for i in range(modele.rowCount())
                 if modele.item(i) is not None and modele.item(i).data(self.ROLE_DEPOT)
-                and modele.item(i).checkState() == Qt.Checked]
+                and self._est_coche(modele.item(i))]
 
     def _masques_absents(self):
         """Les masques des depots que la liste ne montre pas (sessions fermees, dossier
@@ -190,7 +203,7 @@ class ComboDepots(QComboBox):
         return self._masques_absents() | {normaliser(modele.item(i).data(self.ROLE_DEPOT))
                 for i in range(modele.rowCount())
                 if modele.item(i) is not None and modele.item(i).data(self.ROLE_DEPOT)
-                and modele.item(i).checkState() != Qt.Checked}
+                and not self._est_coche(modele.item(i))}
 
     # -------------------------------------------------------------- gestes
 
@@ -205,8 +218,7 @@ class ComboDepots(QComboBox):
         if item is None:
             return True
         if item.data(self.ROLE_DEPOT):
-            item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked
-                               else Qt.Checked)
+            self._cocher(item, not self._est_coche(item))
             self.sig_masques.emit(self.masques_coches())
             self.model().item(0).setText(self._titre(set(self._masques()),
                                                      list(self._connus())))

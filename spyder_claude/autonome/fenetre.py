@@ -56,7 +56,7 @@ from qtpy.QtWidgets import (QApplication, QDockWidget, QFileDialog,QGraphicsOpac
                             QTabBar, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from spyder_claude import etat_instances, usage
-from spyder_claude.autonome import apercu, filtre_depots, historique
+from spyder_claude.autonome import apercu, filtre_depots, garde_gel, historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
 from spyder_claude.saisie import TemoinDeSaisie, clavier_protege
@@ -195,6 +195,29 @@ class BarreOnglets(QTabBar):
         super().__init__(parent)
         self.setObjectName("pane-tabbar")
         self._peindre_conges = peindre_conges
+        #: [CLA-68] Hauteur minimale, posee par la fenetre (celle de la rangee du coin).
+        self.hauteur_plancher = 0
+
+    def sizeHint(self):  # noqa: N802 - API Qt
+        """[CLA-68] Jamais moins haute que les boutons du coin. Sans onglet VISIBLE (tous
+        masques par le filtre des depots), QTabBar rend une hauteur 0, et QTabWidget borne le
+        coin a la hauteur de la barre : tout l'en-tete disparaissait, boutons de fenetre
+        compris (13/12/2026, filtre sur un seul depot)."""
+        taille = super().sizeHint()
+        taille.setHeight(self._hauteur(taille.height()))
+        return taille
+
+    def minimumSizeHint(self):  # noqa: N802 - API Qt
+        taille = super().minimumSizeHint()
+        taille.setHeight(self._hauteur(taille.height()))
+        return taille
+
+    def _hauteur(self, hauteur):
+        """La hauteur des onglets meme caches : celle qu'aurait la barre s'ils etaient
+        visibles, pour que l'en-tete ne saute pas de quelques pixels au filtre."""
+        if hauteur <= 0 and self.count():
+            hauteur = max(self.tabSizeHint(i).height() for i in range(self.count()))
+        return max(hauteur, self.hauteur_plancher)
 
     def tabRect(self, index):  # noqa: N802 - API Qt
         zone = super().tabRect(index)
@@ -520,6 +543,8 @@ class FenetreClaude(QMainWindow):
             widget = rangee.itemAt(i).widget()
             if not isinstance(widget, filtre_depots.ComboDepots):   # [CLA-46] la sienne
                 widget.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
+        # [CLA-68] L'en-tete ne depend pas du nombre d'onglets visibles (cf. BarreOnglets).
+        barre.hauteur_plancher = rangee.sizeHint().height()
         self._onglets.setCornerWidget(coin, Qt.TopRightCorner)
         disposition.addWidget(self._onglets)
 
@@ -607,6 +632,11 @@ class FenetreClaude(QMainWindow):
         self._minuteur.setInterval(self.PERIODE_SONDAGE)
         self._minuteur.timeout.connect(self.relire_le_registre)
 
+        # [CLA-69] etape A : horloge de garde, qui journalise les gels du thread Qt
+        # (garde_gel.py) ; CLAUDE_DOCK_SANS_GARDE=1 la retire. Elle lit `_derniere_demande`.
+        self._derniere_demande = None
+        self._garde_gel = garde_gel.brancher(self)
+
     def demarrer(self, demande=None):
         """Rouvre les conversations de la derniere fois, puis sonde. `demande` : une ligne du
         menu de Dolphin, quand c'est lui qui a lance le dock (`--menu`, cf. `main`) ; elle
@@ -674,6 +704,9 @@ class FenetreClaude(QMainWindow):
 
         vue.sig_titre.connect(lambda texte, v=vue: self._titre_change(v, texte))
         vue.sig_sortie.connect(lambda v=vue: self._relancer_calme(v))
+        if self._garde_gel is not None:
+            vue.sig_sortie.connect(
+                lambda i=identifiant, g=self._garde_gel: g.compter_sortie(i))
         vue.sig_fond.connect(lambda couleur, v=vue: self._fond_demande(v, couleur))
         vue.sig_termine.connect(lambda code, v=vue: self._session_terminee(v, code))
         self._debut_derniere_session = time.monotonic()
@@ -2085,6 +2118,8 @@ class FenetreClaude(QMainWindow):
         self._rafraichir_vocal()
         for identifiant, ligne in etat_instances.demandes_au_dock():
             etat_instances.repondre_au_dock(identifiant, self.demande_de_session(ligne))
+            self._derniere_demande = (identifiant, ligne.split("\t", 1)[0].strip(),
+                                      time.strftime("%H:%M:%S"))
         self._donner_le_clavier()
 
         dictees = etat_instances.dictees_a_taper(

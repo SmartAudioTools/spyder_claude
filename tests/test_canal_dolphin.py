@@ -99,7 +99,9 @@ class TestRepriseDuCanal(unittest.TestCase):
     def setUp(self):
         self.temporaire = tempfile.mkdtemp(prefix="canal_dolphin_")
         ECOUTES.clear()
-        for cible in (mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.temporaire}),
+        for cible in (mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.temporaire,
+                                              # [CLA-69] jamais le vrai dock_gels
+                                              "CLAUDE_DOCK_GELS": self.temporaire}),
                       mock.patch.object(fenetre, "QLocalServer", FauxServeur),
                       mock.patch.object(fenetre, "QLocalSocket", FausseSonde)):
             cible.start()

@@ -14,13 +14,14 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from qtpy.QtCore import QEvent, QObject, QSettings, Qt, Signal  # noqa: E402
+from qtpy.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
                             QVBoxLayout, QWidget)
@@ -88,6 +89,9 @@ class Banc(unittest.TestCase):
         # Jamais le spyder.ini reel : la reprise y lit les sessions de SmartPythonEditor.
         self._confdir = os.environ.get("SPYDER_CONFDIR")
         os.environ["SPYDER_CONFDIR"] = os.path.join(self.temporaire, "spyder-py3")
+        # [CLA-69] La copie quotidienne des gels : jamais le vrai dossier dock_gels.
+        self._gels = os.environ.get("CLAUDE_DOCK_GELS")
+        os.environ["CLAUDE_DOCK_GELS"] = os.path.join(self.temporaire, "dock_gels")
         self.chemin_reglages = os.path.join(self.temporaire, "claude-dock.ini")
         self.fenetres = []
 
@@ -105,6 +109,10 @@ class Banc(unittest.TestCase):
             os.environ.pop("SPYDER_CONFDIR", None)
         else:
             os.environ["SPYDER_CONFDIR"] = self._confdir
+        if self._gels is None:
+            os.environ.pop("CLAUDE_DOCK_GELS", None)
+        else:
+            os.environ["CLAUDE_DOCK_GELS"] = self._gels
         shutil.rmtree(self.temporaire, ignore_errors=True)
 
     def reglages(self, **valeurs):
@@ -2019,6 +2027,174 @@ class TestFiltreDesDepots(Banc):
                       if combo.model().item(i).data(combo.ROLE_DEPOT) == self.perso)
         combo.activer_ligne(rangee)                               # recoche perso
         self.assertEqual(f._masques, {absent})
+
+    # ------------------------------------------------------------------ [CLA-68]
+
+    def rangee_du_depot(self, combo, dossier):
+        modele = combo.model()
+        return next(i for i in range(modele.rowCount())
+                    if modele.item(i).data(combo.ROLE_DEPOT) == dossier)
+
+    def test_un_clic_sur_un_depot_coche_le_masque(self):
+        """[CLA-68] « cocher SmartOS montrait SmartTeacher » : un VRAI clic dans la liste
+        ouverte, sur un depot coche, le decoche et le masque - l'enregistrement n'est pas
+        inverse (cette verification passait deja avant le correctif)."""
+        f = self.fenetre_a_trois()
+        f.resize(900, 600)
+        f.show()
+        combo = f._combos_depots[0]
+        combo.showPopup()
+        APP.processEvents()
+        vue = combo.view()
+        rangee = self.rangee_du_depot(combo, self.pro)
+        QTest.mouseClick(vue.viewport(), Qt.LeftButton, Qt.NoModifier,
+                         vue.visualRect(combo.model().index(rangee, 0)).center())
+        APP.processEvents()
+        self.assertEqual(f._masques, {self.pro})
+        self.assertEqual(self.visibles(f), [self.vues[1]])
+        rangee = self.rangee_du_depot(combo, self.pro)
+        QTest.mouseClick(vue.viewport(), Qt.LeftButton, Qt.NoModifier,
+                         vue.visualRect(combo.model().index(rangee, 0)).center())
+        APP.processEvents()
+        self.assertEqual(f._masques, set())
+        combo.hidePopup()
+
+    def test_la_case_se_lit_dans_le_texte_pas_dans_le_style(self):
+        """[CLA-68] Sous la feuille de Spyder, l'indicateur de Qt.CheckStateRole ne dessine
+        RIEN pour un depot coche et un carre sombre a peine visible pour un decoche (rendu
+        offscreen du 14/12/2026) : le professeur lisait le carre comme une coche, d'ou le
+        filtre « inverse ». L'etat se lit donc dans le libelle, et aucune case de style."""
+        f = self.fenetre_a_trois()
+        f.poser_masques({self.perso})
+        combo = f._combos_depots[0]
+        for dossier, marque in ((self.pro, filtre_depots.COCHE),
+                                (self.perso, filtre_depots.DECOCHE)):
+            item = combo.model().item(self.rangee_du_depot(combo, dossier))
+            self.assertTrue(item.text().startswith(marque + " "), item.text())
+            self.assertIsNone(item.data(Qt.CheckStateRole))
+            self.assertFalse(item.flags() & Qt.ItemIsUserCheckable)
+        combo.activer_ligne(self.rangee_du_depot(combo, self.perso))      # recoche
+        item = combo.model().item(self.rangee_du_depot(combo, self.perso))
+        self.assertTrue(item.text().startswith(filtre_depots.COCHE + " "), item.text())
+
+    def hauteur_de_l_en_tete(self, f):
+        f.resize(f.width() + 1, f.height())      # force la mise en page du QTabWidget
+        APP.processEvents()
+        coin = f._onglets.cornerWidget(Qt.TopRightCorner)
+        return coin.isVisible() and coin.height()
+
+    def test_l_en_tete_ne_depend_pas_du_nombre_de_sessions_affichees(self):
+        """[CLA-68] « tout l'en-tete de la fenetre a disparu » apres un filtre : sans onglet
+        visible, QTabBar a un sizeHint de hauteur 0 et QTabWidget borne le coin a cette
+        hauteur - coin a 0 px, plus aucun bouton (mesure avant correctif : barre et coin
+        a 0 de haut). En onglets comme apres une mosaique videe par le filtre."""
+        f = self.fenetre_a_trois()
+        f.resize(900, 600)
+        f.show()
+        APP.processEvents()
+        pleine = self.hauteur_de_l_en_tete(f)
+        self.assertGreaterEqual(pleine, f.COTE_BOUTON)
+        f.poser_masques({self.pro})                                  # une seule
+        self.assertEqual(self.hauteur_de_l_en_tete(f), pleine)
+        f.poser_masques({self.pro, self.perso})                      # aucune
+        self.assertEqual(self.hauteur_de_l_en_tete(f), pleine)
+        f.poser_masques(set())
+        f.basculer_mosaique(True)
+        f.poser_masques({self.pro})                                  # une cellule
+        APP.processEvents()
+        for bouton in f._mosaique._boutons_de_titre:
+            if bouton is not f._mosaique._bouton_reduire:
+                self.assertTrue(bouton.isVisible())
+        f.poser_masques({self.pro, self.perso})                      # aucune : onglets
+        self.assertFalse(f._en_mosaique)
+        self.assertEqual(self.hauteur_de_l_en_tete(f), pleine)
+
+    def test_en_tete_present_au_lancement_si_tout_est_masque(self):
+        """[CLA-68] Le filtre est relu au lancement : un dock rouvert avec tous les depots
+        masques n'a jamais eu d'onglet visible, et doit pourtant avoir son en-tete."""
+        self.depot("Prof")
+        f = self.fenetre(commande="claude -r",
+                         depots_masques=json.dumps([self.temporaire]))
+        f.resize(900, 600)
+        f.show()
+        APP.processEvents()
+        self.assertGreaterEqual(self.hauteur_de_l_en_tete(f), f.COTE_BOUTON)
+
+
+def _geler_le_thread_qt():
+    """Un gel de 0,8 s DANS le thread Qt : ce que la garde doit voir, et nommer."""
+    time.sleep(0.8)
+
+
+class TestGardeGel(Banc):
+    """[CLA-69] etape A : l'horloge de garde journalise les gels du thread Qt, dans le
+    registre et dans la copie quotidienne (ici, tout sous le dossier temporaire)."""
+
+    def setUp(self):
+        super().setUp()
+        self._sans_garde = os.environ.pop("CLAUDE_DOCK_SANS_GARDE", None)
+        self.registre = os.path.join(self.temporaire, "claude-windows")
+        os.makedirs(self.registre, exist_ok=True)
+
+    def tearDown(self):
+        if self._sans_garde is None:
+            os.environ.pop("CLAUDE_DOCK_SANS_GARDE", None)
+        else:
+            os.environ["CLAUDE_DOCK_SANS_GARDE"] = self._sans_garde
+        super().tearDown()
+
+    def lignes(self):
+        """{chemin: [lignes JSON]} des deux journaux ; [] pour un journal absent."""
+        quotidien = os.path.join(self.temporaire, "dock_gels",
+                                 time.strftime("%Y-%m-%d") + ".log")
+        resultat = {}
+        for chemin in (os.path.join(self.registre, "dock-gels.log"), quotidien):
+            try:
+                with open(chemin, encoding="utf-8") as fichier:
+                    resultat[chemin] = [json.loads(l) for l in fichier if l.strip()]
+            except OSError:
+                resultat[chemin] = []
+        return resultat
+
+    def test_un_gel_de_0_8_s_donne_un_debut_et_une_fin(self):
+        f = self.fenetre()
+        QTest.qWait(300)                       # premier battement : la garde s'arme
+        QTimer.singleShot(0, _geler_le_thread_qt)
+        QTest.qWait(1300)
+        for chemin, lignes in self.lignes().items():
+            self.assertEqual([l["type"] for l in lignes], ["debut", "fin"], chemin)
+            debut, fin = lignes
+            self.assertGreaterEqual(fin["duree_s"], 0.7)
+            self.assertFalse(fin["veille_probable"])
+            pile = "\n".join(debut["pile"])
+            self.assertTrue("_geler_le_thread_qt" in pile or "sleep" in pile, pile)
+            self.assertEqual(debut["attributs"]["sessions"], 0)
+        self.assertIsNotNone(f._garde_gel)
+
+    def test_sans_gel_aucune_ligne(self):
+        self.fenetre()
+        QTest.qWait(1500)
+        for chemin, lignes in self.lignes().items():
+            self.assertEqual(lignes, [], chemin)
+
+    def test_sans_garde_pas_de_thread(self):
+        os.environ["CLAUDE_DOCK_SANS_GARDE"] = "1"
+        avant = sum(t.name == "garde-gel" and t.is_alive() for t in threading.enumerate())
+        f = self.fenetre()
+        apres = sum(t.name == "garde-gel" and t.is_alive() for t in threading.enumerate())
+        self.assertIsNone(f._garde_gel)
+        self.assertEqual(apres, avant)
+
+    def test_le_compteur_compte_les_sorties_par_terminal(self):
+        f = self.fenetre()
+        f.demarrer()
+        vue = f.sessions()[0]
+        for _ in range(3):
+            vue.sig_sortie.emit()
+        f._garde_gel._battre()
+        attributs = f._garde_gel._attributs
+        self.assertEqual(attributs["sorties_2s"], {f.identifiant_de(vue): 3})
+        self.assertEqual(attributs["sessions"], 1)
 
 
 if __name__ == "__main__":
