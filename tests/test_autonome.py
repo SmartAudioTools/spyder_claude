@@ -17,11 +17,13 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from qtpy.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal  # noqa: E402
+from qtpy.QtDBus import QDBusMessage  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
                             QVBoxLayout, QWidget)
@@ -29,7 +31,7 @@ from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
 APP = QApplication.instance() or QApplication([])
 
 from spyder_claude import etat_instances, saisie, usage  # noqa: E402
-from spyder_claude.autonome import filtre_depots  # noqa: E402
+from spyder_claude.autonome import fenetre as fenetre_module, filtre_depots  # noqa: E402
 from spyder_claude.autonome.fenetre import (FenetreClaude,  # noqa: E402
                                             dossier_de_la_ligne_de_commande,
                                             demande_de_la_ligne_de_commande)
@@ -129,6 +131,8 @@ class Banc(unittest.TestCase):
                                 fabrique_vue=FausseVue, theme=theme,
                                 script_voix=getattr(self, "script_voix",
                                                     os.path.join(self.temporaire, "absent")))
+        # [SPE-16] Pas de boite de confirmation a chaque close() du banc ; TestFermeture la teste.
+        fenetre._extinction_en_cours = lambda: True
         self.fenetres.append(fenetre)
         return fenetre
 
@@ -2124,6 +2128,72 @@ class TestFiltreDesDepots(Banc):
 def _geler_le_thread_qt():
     """Un gel de 0,8 s DANS le thread Qt : ce que la garde doit voir, et nommer."""
     time.sleep(0.8)
+
+
+class TestFermeture(Banc):
+    """[SPE-16] Fermer avec des sessions ouvertes se confirme, sauf extinction de KDE."""
+
+    def ouverte(self, extinction=False, sessions=2):
+        f = self.fenetre()
+        f._extinction_en_cours = lambda: extinction
+        vues = [f.ouvrir_session() for _ in range(sessions)]
+        f._minuteur.start()
+        f.show()
+        APP.processEvents()
+        f.close()
+        APP.processEvents()
+        return f, vues
+
+    def bouton(self, f, texte):
+        return next(b for b in f._boite_de_fermeture.buttons() if b.text() == texte)
+
+    def test_annuler_garde_les_sessions_et_le_battement(self):
+        f, vues = self.ouverte()
+        self.assertTrue(f.isVisible())
+        self.assertFalse(f._boite_de_fermeture.isModal())
+        self.assertIn("2 sessions", f._boite_de_fermeture.text())
+        self.bouton(f, "Annuler").click()
+        APP.processEvents()
+        self.assertTrue(f.isVisible())
+        self.assertEqual([vue.arrets for vue in vues], [[], []])
+        self.assertTrue(f._minuteur.isActive())
+        f.close()                              # une seconde demande repose la question
+        self.assertIsNotNone(f._boite_de_fermeture)
+
+    def test_confirmer_ferme_et_arrete_les_sessions(self):
+        f, vues = self.ouverte()
+        self.bouton(f, "Fermer").click()
+        APP.processEvents()
+        self.assertFalse(f.isVisible())
+        self.assertEqual([vue.arrets for vue in vues], [[True], [True]])
+
+    def test_deux_demandes_une_seule_boite(self):
+        f, _vues = self.ouverte()
+        boite = f._boite_de_fermeture
+        f.close()
+        self.assertIs(f._boite_de_fermeture, boite)
+
+    def test_extinction_meme_boite_affichee_ferme_sans_demander(self):
+        f, vues = self.ouverte()
+        f._extinction_en_cours = lambda: True
+        # Par la fenetre native, comme KWin : c'est la que Qt refuserait si la boite etait modale.
+        f.windowHandle().close()
+        APP.processEvents()
+        self.assertFalse(f.isVisible())
+        self.assertEqual([vue.arrets for vue in vues], [[True], [True]])
+
+    def test_sans_session_ferme_aussitot(self):
+        f, _vues = self.ouverte(sessions=0)
+        self.assertFalse(f.isVisible())
+        self.assertIsNone(f._boite_de_fermeture)
+
+    def test_sans_reponse_de_kde_vaut_extinction(self):
+        with mock.patch.object(fenetre_module, "QDBusConnection") as connexion:
+            connexion.sessionBus().call.return_value = QDBusMessage()     # ni reponse ni argument
+            self.assertTrue(FenetreClaude._extinction_en_cours())
+            reponse = QDBusMessage.createMethodCall("a.b", "/", "a.b", "c").createReply(False)
+            connexion.sessionBus().call.return_value = reponse
+            self.assertFalse(FenetreClaude._extinction_en_cours())
 
 
 class TestGardeGel(Banc):

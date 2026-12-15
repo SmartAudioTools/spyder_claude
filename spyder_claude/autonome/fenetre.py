@@ -49,6 +49,7 @@ import uuid
 
 import qtawesome as qta
 from qtpy.QtCore import QEvent, QProcess, QSettings, QSize, Qt, QTimer
+from qtpy.QtDBus import QDBus, QDBusConnection, QDBusMessage
 from qtpy.QtGui import QPainter
 from qtpy.QtNetwork import QLocalServer, QLocalSocket
 from qtpy.QtWidgets import (QApplication, QDockWidget, QFileDialog,QGraphicsOpacityEffect, QHBoxLayout,
@@ -465,6 +466,8 @@ class FenetreClaude(QMainWindow):
         self._reservees = []        # memorisees, non reprises : vivantes dans un autre dock
         self._en_mosaique = False
         self._en_fermeture = False
+        self._fermeture_confirmee = False
+        self._boite_de_fermeture = None
         self._en_bascule = False     # cf. _suivre_le_focus
         self._debut_derniere_session = 0.0
         self._script_voix = script_voix or os.path.expanduser("~/.scripts/claude-voix.sh")
@@ -1816,7 +1819,21 @@ class FenetreClaude(QMainWindow):
 
     def closeEvent(self, evenement):  # noqa: N802 - API Qt
         """Le battement s'arrete AVANT les sessions : la liste memorisee reste celle
-        d'avant la fermeture, c'est elle qui sera reprise (cf. main_widget.on_close)."""
+        d'avant la fermeture, c'est elle qui sera reprise (cf. main_widget.on_close).
+
+        [SPE-16] Des sessions ouvertes : la fermeture se confirme d'abord. Le 15/12/2026 une
+        simple demande du gestionnaire de fenetres les a toutes arretees."""
+        if not self._fermeture_confirmee and self.sessions():
+            extinction = self._extinction_en_cours()
+            etat_instances.tracer_dictee(
+                "dock autonome : fermeture demandee par %s, %d sessions, fenetre %s, extinction %s" % (
+                    "le bureau" if evenement.spontaneous() else "le dock", len(self.sessions()),
+                    "reduite" if self.isMinimized() else
+                    "active" if self.isActiveWindow() else "au fond", extinction))
+            if not extinction:
+                evenement.ignore()
+                self._demander_la_fermeture()
+                return
         self._minuteur.stop()
         self._en_fermeture = True
         if self._apercu is not None:     # detache, le panneau survivrait a la fenetre
@@ -1829,6 +1846,48 @@ class FenetreClaude(QMainWindow):
             if hasattr(vue, "arreter"):
                 vue.arreter(force=True)
         super().closeEvent(evenement)
+
+    @staticmethod
+    def _extinction_en_cours():
+        """KDE ferme-t-il la session ? Sous Wayland Qt n'en previent pas l'application
+        (commitDataRequest est propre a X11) : on le demande a ksmserver. Sans reponse en
+        0,5 s, vrai : mieux vaut fermer sans demander que retenir une extinction."""
+        message = QDBusMessage.createMethodCall(
+            "org.kde.ksmserver", "/KSMServer", "org.kde.KSMServerInterface", "isShuttingDown")
+        reponse = QDBusConnection.sessionBus().call(message, QDBus.CallMode.Block, 500)
+        if reponse.type() != QDBusMessage.MessageType.ReplyMessage or not reponse.arguments():
+            return True
+        return bool(reponse.arguments()[0])
+
+    def _demander_la_fermeture(self):
+        """Boite NON modale, et c'est voulu : Qt refuse toute fermeture d'une fenetre qu'une
+        boite modale bloque, donc une boite oubliee retiendrait l'extinction."""
+        self._se_montrer()                    # fermee depuis la barre des taches : reduite
+        if self._boite_de_fermeture is None:
+            nombre = len(self.sessions())
+            boite = QMessageBox(self)
+            boite.setIcon(QMessageBox.Warning)
+            boite.setWindowTitle("Fermer Claude Dock")
+            boite.setText("Fermer le dock et arrêter %s ?" % (
+                "la session ouverte" if nombre == 1 else "les %d sessions ouvertes" % nombre))
+            fermer = boite.addButton("Fermer", QMessageBox.DestructiveRole)
+            annuler = boite.addButton("Annuler", QMessageBox.RejectRole)
+            boite.setDefaultButton(annuler)
+            boite.setEscapeButton(annuler)
+            boite.setWindowModality(Qt.NonModal)
+            boite.finished.connect(lambda *_ignore: self._repondre_a_la_fermeture(
+                boite, boite.clickedButton() is fermer))
+            self._boite_de_fermeture = boite
+        self._boite_de_fermeture.show()
+        self._boite_de_fermeture.raise_()
+        self._boite_de_fermeture.activateWindow()
+
+    def _repondre_a_la_fermeture(self, boite, accord):
+        self._boite_de_fermeture = None
+        boite.deleteLater()
+        if accord:
+            self._fermeture_confirmee = True
+            self.close()
 
     # ------------------------------------------------------------------ mosaique
 
@@ -2528,4 +2587,9 @@ def main(argv=None):
     fenetre.show()
     fenetre.demarrer(demande)
     fenetre.ecouter()
-    return application.exec_()
+    code = application.exec_()
+    # [SPE-16] Sortie sans closeEvent (quit, derniere fenetre fermee) : la seule trace qui la
+    # distingue d'une fermeture demandee, et d'un plantage, qui n'arrive jamais ici.
+    etat_instances.tracer_dictee("dock autonome : fin de la boucle Qt, code %s, %s" % (
+        code, "apres une fermeture" if fenetre._en_fermeture else "SANS fermeture demandee"))
+    return code
