@@ -2652,6 +2652,12 @@ def main(argv=None):
     fenetre.show()
     fenetre.demarrer(demande)
     fenetre.ecouter()
+    # [SPE-15] Ici et non en tete de `main` : la fenetre a charge le reste des bibliotheques.
+    try:
+        from spyder_claude.autonome import verrou_memoire
+        verrou_memoire.lancer()
+    except Exception as erreur:             # un confort : le dock s'ouvre sans lui
+        print("verrou memoire : absent, %r" % erreur, file=sys.stderr)
     code = application.exec_()
     # [SPE-16] Sortie sans closeEvent (quit, derniere fenetre fermee) : la seule trace qui la
     # distingue d'une fermeture demandee, et d'un plantage, qui n'arrive jamais ici.
