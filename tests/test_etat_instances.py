@@ -235,6 +235,15 @@ class TestDicteeDUnAutre(BaseRegistre):
         self.assertEqual(etat_instances.dictee_d_un_autre(vers="b"), os.getpid())
         self.assertIsNone(etat_instances.dictee_d_un_autre(vers="a"))
 
+    def test_cla63_compte_isole_dictee_de_la_session_qui_parle(self):
+        """Compte isole : inst-<pid> ne porte que CW_PANE, sa propre dictee ne la retient pas."""
+        self.poser("inst-%d" % os.getpid(), "CW_STATE=waiting\nCW_SINCE=1\nCW_PANE=a\n")
+        self.poser("inst-%d" % os.getppid(), "CW_STATE=waiting\nCW_SINCE=1\nCW_PANE=b\n")
+        self.poser("dictee.inst", "%d\n" % os.getpid())
+        self.poser("micro-ouvert")
+        self.assertIsNone(etat_instances.dictee_d_un_autre(vers="a"))
+        self.assertEqual(etat_instances.dictee_d_un_autre(vers="b"), os.getpid())
+
     def test_fo6_dictee_fenetre_retient_tout_onglet(self):
         """Meta+D : le texte se tape dans la fenetre ACTIVE, aucun onglet ne doit prendre le clavier."""
         self.ecrire_instance(os.getppid(), "waiting", "b")

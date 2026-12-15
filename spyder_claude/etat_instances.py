@@ -335,7 +335,10 @@ def dictee_d_un_autre(vers=None, dossier=None):
                     return None
         except (OSError, ValueError):
             return None
-    if vers is not None and lire_instances(dossier).get(vers, {}).get("pid") == dicte:
+    # pid_de_l_onglet et non lire_instances : sous le compte isole l'onglet n'est que dans CW_PANE.
+    # Sans lui la session qui parle passait pour « un autre » que sa propre dictee, ouverte des le
+    # debut de sa voix (CLA-40) : le cadre restait ailleurs (le professeur, 15/12/2026 19:47).
+    if vers is not None and pid_de_l_onglet(vers, dossier) == dicte:
         return None
     return dicte
 
