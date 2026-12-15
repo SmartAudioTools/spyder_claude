@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -302,6 +303,34 @@ class TestDicteeDUnAutre(BaseRegistre):
         self.poser("dictee.inst", "1111\n")
         self.poser("dictee.pid", "%d\n" % os.getpid())
         self.assertIsNone(etat_instances.dictee_d_un_autre(vers="b"))
+
+
+class TestDicteesATaper(BaseRegistre):
+
+    def test_aud20_k9_une_validation_clot_la_livraison(self):
+        """Une dictee neuve deposee derriere une ancienne jamais lue n'est pas validee avec elle."""
+        for nom, texte in (("@0001", "bon"), ("@0002", "jour"), ("@0003.valider", ""), ("@0004", "encore")):
+            with open(os.path.join(etat_instances.dossier_etat(), "dictee-pane-zz" + nom), "w") as fichier:
+                fichier.write(texte)
+        lire = lambda: etat_instances.dictees_a_taper(["zz"])
+        self.assertEqual(lire(), {"zz": ("bonjour", True)})
+        self.assertEqual(lire(), {"zz": ("encore", False)})
+        self.assertEqual(lire(), {})
+
+    def test_aud20_k2_une_dictee_orpheline_est_gardee_et_tracee(self):
+        dossier = etat_instances.dossier_etat()
+        for nom, age in (("vieux@0001", 90), ("neuf@0001", 5)):
+            chemin = os.path.join(dossier, "dictee-pane-" + nom)
+            with open(chemin, "w") as fichier:
+                fichier.write("texte " + nom)
+            os.utime(chemin, (time.time() - age,) * 2)
+        self.assertEqual(etat_instances.dictees_a_taper(["zz"]), {})
+        self.assertFalse(os.path.exists(os.path.join(dossier, "dictee-pane-vieux@0001")))
+        self.assertTrue(os.path.exists(os.path.join(dossier, "dictee-pane-neuf@0001")))
+        with open(os.path.join(dossier, "dictees-orphelines.txt")) as garde:
+            self.assertIn("texte vieux@0001", garde.read())
+        with open(os.path.join(dossier, "dictee.log")) as journal:
+            self.assertIn("NON tapes", journal.read())
 
 
 class TestVariablesDeSession(unittest.TestCase):

@@ -517,6 +517,30 @@ PREFIXE_DICTEE = "dictee-pane-"
 SUFFIXE_VALIDER = ".valider"
 
 
+#: [AUD-20] K2 : au-dela, aucun panneau vivant (battement de 500 ms) ne viendra lire ce depot.
+#: Ce qu'il attrape a tort : un autre panneau fige plus d'une minute ; son texte est garde.
+AGE_ORPHELINE = 60
+
+
+def _ranger_si_orpheline(chemin, dossier):
+    """Dictee destinee a un onglet disparu (dock relance pendant la dictee) : le texte passe dans
+    `dictees-orphelines.txt` et le journal le dit, au lieu de rester la sans que rien ne le signale."""
+    try:
+        if time.time() - os.stat(chemin).st_mtime < AGE_ORPHELINE:
+            return
+        with open(chemin, "r", encoding="utf-8", errors="replace") as fichier:
+            texte = fichier.read()
+        if texte:
+            with open(os.path.join(dossier, "dictees-orphelines.txt"), "a", encoding="utf-8") as garde:
+                garde.write("%s %s : %s\n" % (time.strftime("%d/%m %H:%M:%S"), os.path.basename(chemin), texte))
+        os.unlink(chemin)
+    except OSError:
+        return
+    if texte:
+        tracer_dictee("%s : onglet disparu, %d caracteres NON tapes, gardes dans dictees-orphelines.txt"
+                      % (os.path.basename(chemin), len(texte)), dossier)
+
+
 def dictees_a_taper(identifiants, dossier=None):
     """{identifiant: (texte, valider)} des dictees deposees pour CES onglets, consommees.
 
@@ -525,12 +549,16 @@ def dictees_a_taper(identifiants, dossier=None):
     fichier d'un identifiant inconnu appartient a un autre panneau (une seconde instance de
     Spyder) et reste en place pour lui. Une dictee se consomme comme une demande de focus —
     relue, elle serait retapee a chaque battement.
+
+    Une validation clot la livraison : ce qui la suit (une autre dictee, commencee pendant
+    que le panneau ne lisait pas) reste en place pour le battement suivant, au lieu d'etre
+    valide en cours de phrase ([AUD-20] K9).
     """
     dossier = dossier or dossier_etat()
     voulus = set(identifiants)
     depots = {}
     try:
-        noms = os.listdir(dossier)
+        noms = sorted(os.listdir(dossier))
     except OSError:
         return {}
     for nom in noms:
@@ -538,6 +566,9 @@ def dictees_a_taper(identifiants, dossier=None):
             continue
         identifiant, arobase, numero = nom[len(PREFIXE_DICTEE):].partition("@")
         if identifiant not in voulus:
+            _ranger_si_orpheline(os.path.join(dossier, nom), dossier)
+            continue
+        if any(fin for _, fin in depots.get(identifiant, ())):
             continue
         valider = not arobase or numero.endswith(SUFFIXE_VALIDER)
         chemin = os.path.join(dossier, nom)
@@ -547,9 +578,8 @@ def dictees_a_taper(identifiants, dossier=None):
             os.unlink(chemin)
         except OSError:
             continue
-        depots.setdefault(identifiant, []).append((numero, texte, valider))
-    return {identifiant: ("".join(texte for _, texte, _ in sorted(liste)),
-                          any(valider for _, _, valider in liste))
+        depots.setdefault(identifiant, []).append((texte, valider))
+    return {identifiant: ("".join(texte for texte, _ in liste), liste[-1][1])
             for identifiant, liste in depots.items()}
 
 
