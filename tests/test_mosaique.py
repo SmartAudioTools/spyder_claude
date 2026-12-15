@@ -939,5 +939,114 @@ class TestGlisserDeposer(BaseMosaique):
                         enfants.index(self.mosaique._fantome))
 
 
+class TestRemanier(unittest.TestCase):
+    """[SPE-15] Ouvrir ou fermer une session garde les cellules en place, et rend la meme
+    mosaique qu'une disposition refaite de zero."""
+
+    def _mosaique(self, elements, bandeau=0):
+        mosaique = Mosaique()
+        self.addCleanup(mosaique.deleteLater)
+        mosaique.hauteur_bandeau = bandeau
+        mosaique.resize(2000, 1200)
+        mosaique.show()
+        mosaique.disposer(elements)
+        APPLICATION.processEvents()
+        return mosaique
+
+    @staticmethod
+    def _elements(noms):
+        vues = []
+        for nom in noms:
+            vue = QWidget()
+            vue.setObjectName(nom)
+            vues.append((vue, nom))
+        return vues
+
+    @staticmethod
+    def _photo(mosaique):
+        APPLICATION.processEvents()
+        def rect(widget):
+            return QRect(widget.mapTo(mosaique, QPoint(0, 0)), widget.size()).getRect()
+        return ([(c.vue.objectName(), c._etiquette.text(), rect(c), rect(c.vue),
+                  c.isVisible() and c.vue.isVisible()) for c in mosaique.cellules()],
+                [(b.isVisible(), rect(b)) for b in mosaique._boutons_de_titre])
+
+    def _comparer(self, mosaique, elements):
+        noms = [nom for _vue, nom in elements]
+        self.assertEqual(self._photo(mosaique),
+                         self._photo(self._mosaique(self._elements(noms))))
+        self.assertTrue(mosaique.updatesEnabled())
+
+    def test_meme_mosaique_qu_une_neuve(self):
+        for nombre in range(1, 27):
+            with self.subTest(nombre=nombre):
+                elements = self._elements("v%d" % i for i in range(nombre))
+                mosaique = self._mosaique(elements)
+                elements = elements + self._elements(["neuve"])
+                mosaique.disposer(elements)
+                self._comparer(mosaique, elements)
+                for index in (0, len(elements) // 2, len(elements) - 1):
+                    if len(elements) == 1:
+                        break
+                    ferme = elements[index % len(elements)]
+                    elements = [e for e in elements if e is not ferme]
+                    mosaique.disposer(elements)
+                    self.assertIsNone(ferme[0].parentWidget())
+                    self._comparer(mosaique, elements)
+
+    def test_reordonner(self):
+        elements = self._elements("v%d" % i for i in range(7))
+        mosaique = self._mosaique(elements)
+        avant = mosaique.cellules()
+        elements = elements[::-1]
+        mosaique.disposer(elements)
+        self._comparer(mosaique, elements)
+        self.assertEqual(set(mosaique.cellules()), set(avant))
+
+    def test_les_cellules_en_place_ne_bougent_pas(self):
+        elements = self._elements("v%d" % i for i in range(25))
+        mosaique = self._mosaique(elements)
+        avant = mosaique.cellules()
+        bougees = []
+
+        class Espion(QWidget):
+            def eventFilter(self, objet, evenement):  # noqa: N802
+                if evenement.type() == QEvent.ParentChange:
+                    bougees.append(objet)
+                return False
+        espion = Espion()
+        for cellule in avant:
+            cellule.installEventFilter(espion)
+        mosaique.disposer(elements + self._elements(["neuve"]))
+        self.assertEqual(mosaique.cellules()[:25], avant)
+        self.assertLessEqual(len(bougees), 4)
+
+    def test_vue_pretee_ou_bandeau_tout_est_refait(self):
+        elements = self._elements(["a", "b", "c"])
+        mosaique = self._mosaique(elements)
+        avant = mosaique.cellules()
+        ailleurs = QWidget()
+        mosaique.cellules()[0].preter_la_vue().setParent(ailleurs)
+        mosaique.disposer(elements)
+        self._comparer(mosaique, elements)
+        self.assertFalse(set(avant) & set(mosaique.cellules()))
+        mosaique = self._mosaique(elements, bandeau=TAILLE_BOUTON)
+        avant = mosaique.cellules()
+        mosaique.disposer(elements[:2])
+        self.assertFalse(set(avant) & set(mosaique.cellules()))
+
+    def test_repeintures_suspendues_par_le_parent(self):
+        parent = QWidget()
+        elements = self._elements(["a", "b"])
+        mosaique = self._mosaique(elements)
+        mosaique.setParent(parent)
+        parent.show()
+        parent.setUpdatesEnabled(False)
+        mosaique.disposer(elements[:1])
+        parent.setUpdatesEnabled(True)
+        self.assertTrue(mosaique.updatesEnabled())
+        mosaique.setParent(None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1754,13 +1754,16 @@ class FenetreClaude(QMainWindow):
             self._empruntee = None      # ne pas la rendre a sa cellule au changement d'onglet
         emplacement = self._emplacements.pop(vue, None)
         if self._en_mosaique:
-            self._mosaique.liberer()
+            restent = bool(self._vues_affichees())     # [CLA-46] pas une mosaique vide
+            if restent:
+                self._mosaique.disposer(self._elements())   # [SPE-15] rend `vue`, garde les autres
+            else:
+                self._mosaique.liberer()
             vue.setParent(None)
             vue.deleteLater()
             if emplacement is not None:
                 emplacement.deleteLater()
-            if self._vues_affichees():                 # [CLA-46] pas une mosaique vide
-                self._mosaique.disposer(self._elements())
+            if restent:
                 self._rafraichir_letat_affiche()
                 return
             self._revenir_aux_onglets()

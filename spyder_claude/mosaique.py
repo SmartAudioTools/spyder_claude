@@ -725,10 +725,13 @@ class Mosaique(QWidget, GlisserDeposer):
     def disposer(self, elements):
         """Place `elements`, une liste de couples (vue, titre), en mosaique.
 
-        Toute mosaique precedente est defaite d'abord — et ses vues rendues, pas
+        Les cellules deja en place sont GARDEES quand c'est possible (`_remanier`) ; sinon
+        toute mosaique precedente est defaite d'abord — et ses vues rendues, pas
         detruites : `disposer` peut donc etre rappele a chaque ouverture ou fermeture de
         session sans rien casser.
         """
+        if self._remanier(elements):
+            return
         self.liberer()
         if not elements:
             return
@@ -739,26 +742,9 @@ class Mosaique(QWidget, GlisserDeposer):
         racine.setStyleSheet(getattr(self, "_style_poignees", ""))
         reste = list(elements)
         for numero, combien in enumerate(disposition(len(elements))):
-            rangee = QSplitter(Qt.Horizontal, racine)
-            rangee.setChildrenCollapsible(False)
-            rangee.setStyleSheet(getattr(self, "_style_poignees", ""))
+            rangee = self._fabriquer_rangee(racine)
             for vue, titre in reste[:combien]:
-                cellule = Cellule(vue, titre, rangee, compacte=numero > 0,
-                                  hauteur_bandeau=self.hauteur_bandeau)
-                cellule.poser_icone_fermer(self._icone_fermer)
-                if self._geometrie_croix:
-                    cellule.poser_geometrie_croix(*self._geometrie_croix)
-                if self._pleine_echelle is not None:
-                    cellule.poser_pleine_echelle(self._pleine_echelle)
-                # La cellule signale, la mosaique nomme QUI fermer : elle seule fait le
-                # lien entre une cellule et sa vue, et ce lien change a chaque
-                # redisposition.
-                cellule.sig_fermeture_demandee.connect(
-                    lambda _v=vue: self.sig_fermeture_demandee.emit(_v))
-                cellule.sig_lachee.connect(
-                    lambda point, _v=vue: self._deplacer(_v, point))
-                cellule.sig_glissee.connect(
-                    lambda depart, point, _c=cellule: self._suivre(_c, depart, point))
+                cellule = self._fabriquer_cellule(vue, titre, rangee, compacte=numero > 0)
                 rangee.addWidget(cellule)
                 self._cellules.append(cellule)
             reste = reste[combien:]
@@ -789,12 +775,113 @@ class Mosaique(QWidget, GlisserDeposer):
         # autres panneaux. Il ne coute aucune hauteur : la ligne existe deja pour le titre.
         # Les cellules sont rangees dans l'ordre d'affichage, donc la derniere de la
         # premiere rangee est a l'index « nombre de cellules de cette rangee, moins un ».
-        derniere_du_haut = disposition(len(elements))[0] - 1
-        for bouton in self._boutons_de_titre:
-            self._cellules[derniere_du_haut].poser_widget_de_titre(bouton)
-        self._appliquer_espacements()
+        self._poser_les_boutons(self._cellules[disposition(len(elements))[0] - 1])
 
         self.egaliser()
+
+    def _fabriquer_rangee(self, racine):
+        rangee = QSplitter(Qt.Horizontal, racine)
+        rangee.setChildrenCollapsible(False)
+        rangee.setStyleSheet(getattr(self, "_style_poignees", ""))
+        return rangee
+
+    def _fabriquer_cellule(self, vue, titre, rangee, compacte=False):
+        cellule = Cellule(vue, titre, rangee, compacte=compacte,
+                          hauteur_bandeau=self.hauteur_bandeau)
+        cellule.poser_icone_fermer(self._icone_fermer)
+        if self._geometrie_croix:
+            cellule.poser_geometrie_croix(*self._geometrie_croix)
+        if self._pleine_echelle is not None:
+            cellule.poser_pleine_echelle(self._pleine_echelle)
+        # La cellule signale, la mosaique nomme QUI fermer : elle seule fait le lien entre
+        # une cellule et sa vue.
+        cellule.sig_fermeture_demandee.connect(
+            lambda _v=vue: self.sig_fermeture_demandee.emit(_v))
+        cellule.sig_lachee.connect(
+            lambda point, _v=vue: self._deplacer(_v, point))
+        cellule.sig_glissee.connect(
+            lambda depart, point, _c=cellule: self._suivre(_c, depart, point))
+        return cellule
+
+    def _poser_les_boutons(self, cellule):
+        for bouton in self._boutons_de_titre:
+            cellule.poser_widget_de_titre(bouton)
+        self._appliquer_espacements()
+
+    def _reprendre_les_boutons(self):
+        for bouton in self._boutons_de_titre:
+            cellule = bouton.parentWidget()
+            if cellule in self._cellules:
+                cellule.retirer_widget_de_titre(bouton)
+                bouton.setParent(self)
+                bouton.hide()
+
+    def _remanier(self, elements):
+        """Passe de la mosaique en place a `elements` en ne touchant QUE ce qui change :
+        cellule neuve, cellule fermee, cellules qui glissent d'une rangee a l'autre. Rend
+        False s'il faut tout refaire.
+
+        [SPE-15] Tout refaire detachait puis recreait les 25 cellules a chaque ouverture ou
+        fermeture de session : 1 a 2 s de dock fige (dock_gels/2026-12-15.log). A 25
+        sessions, ouvrir ou fermer n'en deplace plus que quatre au pire.
+
+        Pas pour un panneau a bandeau (`hauteur_bandeau`, Spyder) : ses cellules different
+        entre la premiere rangee et les autres, et ses blancs entre boutons s'ajouteraient a
+        chaque passage. Ni si une vue est pretee hors de sa cellule
+        (`preter_la_vue`) : `disposer` la reprend en refaisant la sienne."""
+        if self._racine is None or not elements or self.hauteur_bandeau \
+                or self._espacements:
+            return False
+        if any(c.vue is not None and c.vue.parentWidget() is not c for c in self._cellules):
+            return False
+        voulues = [vue for vue, _titre in elements]
+        par_vue = {c.vue: c for c in self._cellules if c.vue in voulues}
+        if not par_vue:
+            return False
+        self._retirer_fantome()
+        # Une seule repeinture, a la fin. Deja suspendues par un parent (bascule du dock) : ne
+        # rien poser, un False explicite ici survivrait a la reprise du parent.
+        actives = self.updatesEnabled()
+        if actives:
+            self.setUpdatesEnabled(False)
+        try:
+            tailles = disposition(len(elements))
+            porteuse = par_vue.get(voulues[tailles[0] - 1])
+            changer_de_porteuse = (porteuse is None or any(
+                b.parentWidget() is not porteuse for b in self._boutons_de_titre))
+            if changer_de_porteuse:
+                self._reprendre_les_boutons()
+            for cellule in self._cellules:
+                if par_vue.get(cellule.vue) is not cellule:
+                    cellule.liberer()
+                    cellule.setParent(None)
+                    cellule.deleteLater()
+            self._cellules = []
+            reste = list(elements)
+            for numero, combien in enumerate(tailles):
+                rangee = (self._racine.widget(numero) if numero < self._racine.count()
+                          else self._fabriquer_rangee(self._racine))
+                for place, (vue, titre) in enumerate(reste[:combien]):
+                    cellule = par_vue.get(vue)
+                    if cellule is None:
+                        cellule = self._fabriquer_cellule(vue, titre, rangee)
+                    else:
+                        cellule.poser_titre(titre)
+                    if rangee.widget(place) is not cellule:
+                        rangee.insertWidget(place, cellule)
+                    self._cellules.append(cellule)
+                reste = reste[combien:]
+            for numero in reversed(range(len(tailles), self._racine.count())):
+                rangee = self._racine.widget(numero)      # vide : ses cellules sont montees
+                rangee.setParent(None)
+                rangee.deleteLater()
+            if changer_de_porteuse:
+                self._poser_les_boutons(self._cellules[tailles[0] - 1])
+            self.egaliser()
+        finally:
+            if actives:
+                self.setUpdatesEnabled(True)
+        return True
 
     def egaliser(self):
         """Donne la MEME taille a toutes les cellules d'une rangee, et a toutes les rangees.
@@ -838,13 +925,7 @@ class Mosaique(QWidget, GlisserDeposer):
         emporterait — et `disposer` les reposerait ensuite sur des objets C++ deja
         supprimes.
         """
-        for bouton in self._boutons_de_titre:
-            cellule = bouton.parentWidget()
-            if cellule in self._cellules:
-                cellule.retirer_widget_de_titre(bouton)
-                bouton.setParent(self)
-                bouton.hide()
-
+        self._reprendre_les_boutons()
         self._retirer_fantome()
         vues = [cellule.liberer() for cellule in self._cellules]
         for cellule in self._cellules:
