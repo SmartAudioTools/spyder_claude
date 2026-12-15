@@ -343,6 +343,41 @@ def dictee_d_un_autre(vers=None, dossier=None):
     return dicte
 
 
+#: micro-a-venir (claude-voix.sh) : au-dela, le micro annonce ne s'est pas ouvert.
+MICRO_A_VENIR_PLAFOND = 10
+
+
+def echange_d_un_autre(vers=None, dossier=None):
+    """Vrai si une session AUTRE que l'onglet `vers` est en echange vocal : sa dictee est
+    ouverte, sa voix parle, ou son micro va s'ouvrir (trou entre les deux, micro-a-venir).
+
+    Garde des prises de clavier que le professeur n'a pas demandees ([AUD-20] FO2, FO8, FO4) :
+    sans elle, la reponse tapee partait a la session passee au rouge pendant la voix d'une autre.
+    """
+    dossier = dossier or dossier_etat()
+    if dictee_d_un_autre(vers=vers, dossier=dossier) is not None:
+        return True
+    parle = onglet_qui_parle(dossier)
+    if parle is not None and parle != vers:
+        return True
+    chemin = os.path.join(dossier, "micro-a-venir")
+    if not _temoin_frais(chemin, MICRO_A_VENIR_PLAFOND):
+        return False
+    try:
+        with open(chemin, encoding="utf-8") as fichier:
+            attendu = int(fichier.read().strip())
+    except (OSError, ValueError):
+        return False
+    return vers is None or pid_de_l_onglet(vers, dossier) != attendu
+
+
+def claude_a_quitte(vue):
+    """Vrai si le shell de `vue` est revenu au premier plan : une dictee y serait EXECUTEE
+    comme une commande ([AUD-20] K1). Shell inconnu (0) : on ne sait pas, donc faux."""
+    pid_shell = vue.pid_shell()
+    return pid_shell > 0 and vue.pid_premier_plan() == pid_shell
+
+
 def _temoin_frais(chemin, plafond):
     """Le temoin existe et date de moins de `plafond` secondes."""
     try:

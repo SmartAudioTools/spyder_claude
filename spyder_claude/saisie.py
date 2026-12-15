@@ -58,6 +58,12 @@ def clavier_protege():
     return etat_instances.saisie_en_cours() is not None or souris_recente()
 
 
+def clavier_libre_pour(identifiant=None):
+    """L'onglet peut prendre le clavier sans geste du professeur : ni saisie ni souris en cours,
+    ni echange vocal d'une autre session ([AUD-20] FO2, FO4, FO8)."""
+    return not clavier_protege() and not etat_instances.echange_d_un_autre(vers=identifiant)
+
+
 def touche_ouvre_la_saisie(touche, modificateurs, texte):
     """Une touche qui ecrit un caractere dans la ligne de saisie."""
     if modificateurs & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):

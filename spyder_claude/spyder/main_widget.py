@@ -79,7 +79,7 @@ from spyder_konsole import konsole_view
 from spyder_konsole.konsole_view import VueKonsole
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import TemoinDeSaisie, clavier_protege
+from spyder_claude.saisie import TemoinDeSaisie, clavier_libre_pour, clavier_protege
 from spyder_claude.mosaique import Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -1382,7 +1382,8 @@ class PanneauClaude(PluginMainWidget):
         if pid_shell > 0 and vue.pid_premier_plan() == pid_shell:
             self._arreter_relance(vue)
             self._lancer(vue, self._commande_nouvelle_session(suivi[2]))
-            vue.setFocus()
+            if clavier_libre_pour(self._identifiants.get(vue)):    # [AUD-20] FO8
+                vue.setFocus()
             return
         suivi[1] += self.PERIODE_RELANCE
         if suivi[1] >= self.PLAFOND_RELANCE:
@@ -1629,6 +1630,12 @@ class PanneauClaude(PluginMainWidget):
             set(self._identifiants.values()) | self._identifiants_fermes)
         for vue, identifiant in list(self._identifiants.items()):
             if identifiant in dictees:
+                if etat_instances.claude_a_quitte(vue):    # [AUD-20] K1
+                    texte, _valider = dictees.pop(identifiant)
+                    etat_instances.tracer_dictee(
+                        "panneau Spyder : onglet %s sans Claude (shell au premier plan) - "
+                        "%d caracteres NON tapes" % (identifiant, len(texte)))
+                    continue
                 self._taper_la_dictee(vue, *dictees.pop(identifiant))
         for identifiant in dictees:   # ce qui reste visait un onglet ferme
             etat_instances.tracer_dictee(
@@ -1824,7 +1831,8 @@ class PanneauClaude(PluginMainWidget):
                 and etat != self._etats.get(vue)):
             self._etats[vue] = etat
             self._appliquer_etat(vue, etat)
-            if etat == "waiting":
+            # [AUD-20] FO4 : memes gardes que le dock (saisie, souris, echange d'une autre).
+            if etat == "waiting" and clavier_libre_pour(self._identifiants.get(vue)):
                 self.activer_session(self._identifiants.get(vue))
 
     def _appliquer_etat(self, vue, etat):

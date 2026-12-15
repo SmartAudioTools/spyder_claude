@@ -60,7 +60,7 @@ from spyder_claude import etat_instances, usage
 from spyder_claude.autonome import apercu, filtre_depots, garde_gel, historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import TemoinDeSaisie, clavier_protege
+from spyder_claude.saisie import TemoinDeSaisie, clavier_libre_pour, clavier_protege
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -675,12 +675,13 @@ class FenetreClaude(QMainWindow):
     # ------------------------------------------------------------------ sessions
 
     def ouvrir_session(self, dossier=None, conversation=None, nouvelle=False, options="",
-                       nom=None):
+                       nom=None, geste=True):
         """main_widget.ouvrir_terminal. `conversation` reprend ce session_id par `-r`,
         `options` apres lui (le premier message d'une reprise : cf. `demande_de_session`) ;
         `nouvelle` lance `claude` sans selecteur (« Nouveau Claude » de Dolphin), avec
         `options` en plus (modele, nom, premier message : cf. `demande_de_session`) ;
-        `nom` ne fait que titrer l'onglet."""
+        `nom` ne fait que titrer l'onglet. `geste=False` : ouverte par une autre session, elle
+        ne prend ni l'ecran ni le clavier si le professeur s'en sert ([AUD-20] FO8)."""
         if not self._moteur:
             self._etat_vide("Le moteur de Konsole n'est pas construit sur cette machine.\n\n"
                             "Lancer le script qtermwidget_binding/build.sh du dépôt "
@@ -691,6 +692,8 @@ class FenetreClaude(QMainWindow):
         identifiant = uuid.uuid4().hex[:12]
         variables = etat_instances.variables_de_session(identifiant, os.getpid())
 
+        prend_le_clavier = geste or clavier_libre_pour()
+        gardienne = None if prend_le_clavier else self._vue_qui_a_le_clavier()
         vue = self._fabrique_vue(self._onglets)
         titre = "%s : %s" % (nom or "Claude", self._nom_du_depot(dossier))
         self._vues.append(vue)
@@ -702,7 +705,7 @@ class FenetreClaude(QMainWindow):
             self._rafraichir_letat_affiche()
         else:
             index = self._ajouter_onglet(vue)
-            if not self._est_masquee(vue):    # [CLA-46] masquee : elle tourne, sans se montrer
+            if prend_le_clavier and not self._est_masquee(vue):    # [CLA-46] masquee : elle tourne, sans se montrer
                 self._onglets.setCurrentIndex(index)
 
         vue.sig_titre.connect(lambda texte, v=vue: self._titre_change(v, texte))
@@ -723,7 +726,12 @@ class FenetreClaude(QMainWindow):
         else:
             self._lancer(vue, self.commande_claude())
             self._poser_bandeau(vue)
-        vue.setFocus()
+        if prend_le_clavier:
+            vue.setFocus()
+        elif gardienne is not None:
+            actif = self.focusWidget()    # la mosaique refaite a pu le lui retirer
+            if actif is None or not (actif is gardienne or gardienne.isAncestorOf(actif)):
+                gardienne.setFocus()
         return vue
 
     # ------------------------------------------------------------------ le « + »
@@ -1069,7 +1077,7 @@ class FenetreClaude(QMainWindow):
             if message:
                 options.append(shlex.quote(message))
             if self.ouvrir_session(dossier, nouvelle=True, options=" ".join(options),
-                                   nom=nom) is None:
+                                   nom=nom, geste=False) is None:
                 return "refus le dock ne peut pas ouvrir de session"
             return "ok %s" % nom
         if mode == "reprendre":
@@ -1081,7 +1089,8 @@ class FenetreClaude(QMainWindow):
             if any(c == session for c, _d in self._conversations.values()):
                 return "refus la session %s est deja ouverte dans ce dock" % session
             if self.ouvrir_session(dossier, conversation=session, nom=nom or None,
-                                   options=shlex.quote(message) if message else "") is None:
+                                   options=shlex.quote(message) if message else "",
+                                   geste=False) is None:
                 return "refus le dock ne peut pas ouvrir de session"
             return "ok %s" % session
         if mode == "fermer":
@@ -1677,8 +1686,7 @@ class FenetreClaude(QMainWindow):
         if pid_shell > 0 and vue.pid_premier_plan() == pid_shell:
             self._arreter_relance(vue)
             self._lancer(vue, self._commande_nouvelle_session(suivi[2]))
-            if not clavier_protege() and etat_instances.dictee_d_un_autre(
-                    vers=self._identifiants.get(vue)) is None:   # [CLA-41] relance, [CLA-63]
+            if clavier_libre_pour(self._identifiants.get(vue)):   # [CLA-41] relance, [CLA-63]
                 vue.setFocus()
             return
         suivi[1] += self.PERIODE_RELANCE
@@ -2188,6 +2196,12 @@ class FenetreClaude(QMainWindow):
             set(self._identifiants.values()) | self._identifiants_fermes)
         for vue, identifiant in list(self._identifiants.items()):
             if identifiant in dictees:
+                if etat_instances.claude_a_quitte(vue):    # [AUD-20] K1
+                    texte, _valider = dictees.pop(identifiant)
+                    etat_instances.tracer_dictee(
+                        "dock autonome : onglet %s sans Claude (shell au premier plan) - "
+                        "%d caracteres NON tapes" % (identifiant, len(texte)))
+                    continue
                 self._taper_la_dictee(vue, *dictees.pop(identifiant))
         for identifiant in dictees:
             etat_instances.tracer_dictee(
@@ -2384,8 +2398,8 @@ class FenetreClaude(QMainWindow):
             # prenait le clavier a celle ou le professeur tape (« le focus change encore alors
             # que je suis en train d'ecrire a une session », 10/12/2026 18:12). Meme garde que
             # _donner_le_clavier ([CLA-28]) ; l'onglet rouge reste visible.
-            if etat == "waiting" and not clavier_protege() and etat_instances.dictee_d_un_autre(
-                    vers=self._identifiants.get(vue)) is None:   # [CLA-63] ni micro ouvert
+            # [AUD-20] FO2 : ni pendant la voix d'une autre session, ni avant son micro.
+            if etat == "waiting" and clavier_libre_pour(self._identifiants.get(vue)):
                 self.activer_session(self._identifiants.get(vue))
 
     def _changer_etat(self, vue, etat):

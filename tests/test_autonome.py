@@ -1808,6 +1808,57 @@ class TestSaisieGardeLeClavier(Banc):
         APP.processEvents()
         self.assertEqual(self.clavier(f), [b])
 
+    def rougir(self, f, vue):
+        saisie._derniere_souris["t"] = None   # l'affichage offscreen a pu bouger la souris
+        f._fond_demande(vue, "#000000")
+        f._fond_demande(vue, etat_instances.COULEURS["waiting"])
+        APP.processEvents()
+
+    def test_aud20_fo2_le_rouge_attend_la_voix_et_le_micro_d_une_autre(self):
+        """[AUD-20] FO2 : a passait au rouge pendant la voix de b et lui prenait le clavier."""
+        f, a, b = self.preparer()
+        b.setFocus()
+        self.parler_pour_b()
+        self.rougir(f, a)
+        self.assertEqual(self.clavier(f), [b])
+        os.remove(os.path.join(etat_instances.dossier_etat(), "voix.pid"))
+        self.registre("micro-a-venir", "%d\n" % os.getpid())     # b a fini, son micro vient
+        self.rougir(f, a)
+        self.assertEqual(self.clavier(f), [b])
+        os.remove(os.path.join(etat_instances.dossier_etat(), "micro-a-venir"))
+        self.rougir(f, a)
+        self.assertEqual(self.clavier(f), [a])
+
+    def test_aud20_fo8_une_session_ouverte_par_une_autre_laisse_le_clavier(self):
+        """[AUD-20] FO8 : un worker ouvert pendant la frappe prenait le clavier."""
+        for mosaique in (True, False):
+            with self.subTest(mosaique=mosaique):
+                f, a, _b = self.preparer()
+                f.basculer_mosaique(mosaique)
+                f.activer_session(f.identifiant_de(a))
+                APP.processEvents()
+                saisie._derniere_souris["t"] = None
+                self.assertTrue(etat_instances.poser_saisie(1234))
+                self.assertIsNotNone(f.ouvrir_session(geste=False))
+                APP.processEvents()
+                self.assertEqual(self.clavier(f), [a])
+                etat_instances.retirer_saisie(1234)
+                saisie._derniere_souris["t"] = None
+                c = f.ouvrir_session(geste=False)
+                APP.processEvents()
+                self.assertEqual(self.clavier(f), [c])
+
+    def test_aud20_k1_dictee_refusee_quand_claude_a_quitte(self):
+        """[AUD-20] K1 : le shell de la vue recevait la phrase dictee, puis Entree."""
+        f, a, b = self.preparer()
+        a.pids, b.pids = (42, 42), (43, 99)
+        a.envois.clear()
+        b.envois.clear()
+        for vue in (a, b):
+            self.registre("dictee-pane-%s@0001.valider" % f.identifiant_de(vue), "bonjour")
+        f.relire_le_registre()
+        self.assertEqual((a.envois, b.envois), ([], ["bonjour"]))
+
     def test_fond_rouge_pendant_la_saisie_ne_prend_pas_le_clavier(self):
         """[CLA-41], 10/12/2026 18:12 : « le focus change encore alors que je suis en train
         d'ecrire a une session ». Le fond rouge (OSC 11) d'une session hors registre la
