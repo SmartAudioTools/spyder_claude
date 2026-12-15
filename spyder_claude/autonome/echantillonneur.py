@@ -250,8 +250,11 @@ def _etat_des_widgets():
     for widget in QApplication.allWidgets():
         classe = widget.metaObject().className()
         if classe in ("Konsole::TerminalDisplay", "Konsole::ScrollBar"):
-            opacite["%s visible=%s opaque=%s" % (
-                classe, widget.isVisible(), widget.testAttribute(Qt.WA_OpaquePaintEvent))] += 1
+            vue = widget.parentWidget() and widget.parentWidget().parentWidget()
+            garde = getattr(vue, "_ecran_terminal", "absente") is widget  # code de la garde charge ?
+            opacite["%s visible=%s opaque=%s garde=%s" % (
+                classe, widget.isVisible(), widget.testAttribute(Qt.WA_OpaquePaintEvent),
+                garde)] += 1
         if widget.graphicsEffect() is not None:
             effets["%s visible=%s" % (classe, widget.isVisible())] += 1
     lignes = ["  %4d  %s" % (n, cle) for cle, n in sorted(opacite.items())]
