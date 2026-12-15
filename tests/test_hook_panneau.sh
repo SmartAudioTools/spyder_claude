@@ -8,8 +8,10 @@
 # moindre message.
 #
 # TROIS PRECAUTIONS, sans lesquelles ce test serait dangereux :
-#   1. XDG_RUNTIME_DIR est deplace : le registre ecrit est un faux, jamais celui des
-#      instances de l'utilisateur ;
+#   1. CLAUDE_REGISTRE ET XDG_RUNTIME_DIR sont deplaces : le registre ecrit est un faux,
+#      jamais celui des instances de l'utilisateur. CLAUDE_REGISTRE prime sur XDG_RUNTIME_DIR
+#      dans le hook, et il est pose dans toute session du compte claude : ne deplacer que
+#      XDG_RUNTIME_DIR ecrivait dans le VRAI registre ([AUD-20] F1, 12/12/2026) ;
 #   2. le hook est lance a travers `script`, qui lui donne un VRAI pty - sans quoi il
 #      sortirait des la premiere etape (il remonte l'arbre des processus jusqu'a un
 #      ancetre ayant un terminal, et il n'y en aurait aucun) ;
@@ -81,7 +83,7 @@ jouer() {
 	local etat="$1" pane="$2" fenetre="$3" sortie="$TEMP/sortie.txt"
 	rm -rf "$TEMP/run"; mkdir -p "$TEMP/run"
 	SPYDER_CLAUDE_PANE="$pane" SPYDER_CLAUDE_WINDOW="$fenetre" \
-	XDG_RUNTIME_DIR="$TEMP/run" \
+	XDG_RUNTIME_DIR="$TEMP/run" CLAUDE_REGISTRE="$TEMP/run/claude-windows" \
 	ATTENDRE="$TEMP/run/claude-windows/focus-pane" \
 		script -qec "bash '$TEMP/lanceur.sh' $etat" "$sortie" >/dev/null 2>&1
 	# Le hook lance son arbitre en tache de fond : on attend que le registre soit ecrit
@@ -132,9 +134,11 @@ fi
 
 echo
 echo "--- Sans les variables, rien ne change pour une session ordinaire ---"
-# Le meme hook, sans marquage : il ne doit surtout pas se croire dans un panneau.
+# Le meme hook, sans marquage : il ne doit surtout pas se croire dans un panneau. Les
+# variables de panneau sont RETIREES : lance depuis un panneau Spyder, le test les heriterait.
 rm -rf "$TEMP/run"; mkdir -p "$TEMP/run"
-XDG_RUNTIME_DIR="$TEMP/run" script -qec "bash '$TEMP/lanceur.sh' idle" \
+env -u SPYDER_CLAUDE_PANE -u SPYDER_CLAUDE_WINDOW \
+XDG_RUNTIME_DIR="$TEMP/run" CLAUDE_REGISTRE="$TEMP/run/claude-windows" script -qec "bash '$TEMP/lanceur.sh' idle" \
 	"$TEMP/sortie2.txt" >/dev/null 2>&1
 attente=0
 while [ $attente -lt 50 ]; do

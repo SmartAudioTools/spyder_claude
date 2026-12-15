@@ -219,6 +219,64 @@ class TestDemandesAuDock(BaseRegistre):
         self.assertIsNone(etat_instances.reponse_du_dock("a"))        # consommee
 
 
+class TestDicteeDUnAutre(BaseRegistre):
+    """[AUD-20] FO6 et FO3 : dictee_d_un_autre doit retenir le clavier pendant TOUTE la dictee,
+    y compris la dictee fenetre (Meta+D) et le trou entre son lancement et le premier son."""
+
+    def poser(self, nom, contenu=""):
+        with open(os.path.join(self.registre, nom), "w") as fichier:
+            fichier.write(contenu)
+
+    def test_micro_ouvert_session_retient_un_autre_onglet(self):
+        self.ecrire_instance(os.getpid(), "busy", "a")
+        self.ecrire_instance(os.getppid(), "waiting", "b")
+        self.poser("dictee.inst", "%d\n" % os.getpid())
+        self.poser("micro-ouvert")
+        self.assertEqual(etat_instances.dictee_d_un_autre(vers="b"), os.getpid())
+        self.assertIsNone(etat_instances.dictee_d_un_autre(vers="a"))
+
+    def test_fo6_dictee_fenetre_retient_tout_onglet(self):
+        """Meta+D : le texte se tape dans la fenetre ACTIVE, aucun onglet ne doit prendre le clavier."""
+        self.ecrire_instance(os.getppid(), "waiting", "b")
+        self.poser("dictee.inst", "fenetre\n")
+        self.poser("micro-ouvert")
+        self.assertIsNotNone(etat_instances.dictee_d_un_autre(vers="b"))
+        self.assertIsNotNone(etat_instances.dictee_d_un_autre(vers=None))
+
+    def test_fo3_micro_demande_avant_le_premier_son(self):
+        """dictee.inst + dictee.pid vivant + micro-demande, pas encore micro-ouvert : retenu."""
+        self.ecrire_instance(os.getpid(), "busy", "a")
+        self.ecrire_instance(os.getppid(), "waiting", "b")
+        self.poser("dictee.inst", "%d\n" % os.getpid())
+        self.poser("dictee.pid", "%d\n" % os.getpid())
+        self.poser("micro-demande")
+        self.assertEqual(etat_instances.dictee_d_un_autre(vers="b"), os.getpid())
+        self.assertIsNone(etat_instances.dictee_d_un_autre(vers="a"))
+
+    def test_fo3_micro_demande_d_une_dictee_morte_ignore(self):
+        self.ecrire_instance(os.getppid(), "waiting", "b")
+        self.poser("dictee.inst", "1111\n")
+        self.poser("dictee.pid", "%d\n" % PID_MORT)
+        self.poser("micro-demande")
+        self.assertIsNone(etat_instances.dictee_d_un_autre(vers="b"))
+
+    def test_fo3_micro_demande_perime_ignore(self):
+        self.ecrire_instance(os.getppid(), "waiting", "b")
+        self.poser("dictee.inst", "1111\n")
+        self.poser("dictee.pid", "%d\n" % os.getpid())
+        self.poser("micro-demande")
+        vieux = os.stat(os.path.join(self.registre, "micro-demande")).st_mtime - 3600
+        os.utime(os.path.join(self.registre, "micro-demande"), (vieux, vieux))
+        self.assertIsNone(etat_instances.dictee_d_un_autre(vers="b"))
+
+    def test_bilan_de_fin_ne_retient_pas(self):
+        """dictee.pid vit jusqu'au bilan (30 s apres le texte) : sans temoin de micro, rien n'est retenu."""
+        self.ecrire_instance(os.getppid(), "waiting", "b")
+        self.poser("dictee.inst", "1111\n")
+        self.poser("dictee.pid", "%d\n" % os.getpid())
+        self.assertIsNone(etat_instances.dictee_d_un_autre(vers="b"))
+
+
 class TestVariablesDeSession(unittest.TestCase):
 
     def test_les_deux_variables_attendues_par_le_hook(self):

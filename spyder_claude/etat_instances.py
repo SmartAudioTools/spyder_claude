@@ -292,6 +292,10 @@ def saisie_en_cours(dossier=None, maintenant=None):
 #: plafond, plus aucun clavier ne changerait de session jusqu'a la dictee suivante.
 MICRO_OUVERT_PLAFOND = 330
 
+#: micro-demande ([AUD-20] FO3) est pose AVANT l'ouverture du micro : jusqu'a ~35 s de preparation
+#: (pause des lecteurs, bascule HFP, delegation) s'ajoutent aux 330 s.
+MICRO_DEMANDE_PLAFOND = MICRO_OUVERT_PLAFOND + 60
+
 
 def dictee_d_un_autre(vers=None, dossier=None):
     """Le PID de l'instance dont une dictee est ouverte (micro-ouvert present, dictee.inst),
@@ -309,19 +313,39 @@ def dictee_d_un_autre(vers=None, dossier=None):
     Temoin : micro-ouvert (micro REELLEMENT ouvert), pas dictee.pid, qui vit jusqu'au bilan de
     fin (jusqu'a 30 s apres le texte remis) et retiendrait le clavier sans raison ; ignore
     au-dela de MICRO_OUVERT_PLAFOND.
+    [AUD-20] FO3 (12/12/2026) : micro-demande, pose par claude-dictee.sh avec dictee.inst et
+    retire avec micro-ouvert, couvre le trou entre le lancement et le premier son (pause des
+    lecteurs, bascule HFP, delegation : jusqu'a ~35 s) ; il ne compte que si dictee.pid vit.
+    [AUD-20] FO6 : dictee.inst = « fenetre » (Meta+D, texte tape dans la fenetre ACTIVE) rend
+    la chaine "fenetre" - aucun onglet n'est alors la session dictee, tout est retenu.
     """
     dossier = dossier or dossier_etat()
     try:
-        age = time.time() - os.path.getmtime(os.path.join(dossier, "micro-ouvert"))
         with open(os.path.join(dossier, "dictee.inst"), encoding="utf-8") as fichier:
-            dicte = int(fichier.read().strip())
+            dicte = fichier.read().strip()
+        dicte = dicte if dicte == "fenetre" else int(dicte)
     except (OSError, ValueError):
         return None
-    if age > MICRO_OUVERT_PLAFOND:
-        return None
+    if not _temoin_frais(os.path.join(dossier, "micro-ouvert"), MICRO_OUVERT_PLAFOND):
+        if not _temoin_frais(os.path.join(dossier, "micro-demande"), MICRO_DEMANDE_PLAFOND):
+            return None
+        try:
+            with open(os.path.join(dossier, "dictee.pid"), encoding="utf-8") as fichier:
+                if not _vivant(int(fichier.read().strip())):
+                    return None
+        except (OSError, ValueError):
+            return None
     if vers is not None and lire_instances(dossier).get(vers, {}).get("pid") == dicte:
         return None
     return dicte
+
+
+def _temoin_frais(chemin, plafond):
+    """Le temoin existe et date de moins de `plafond` secondes."""
+    try:
+        return time.time() - os.path.getmtime(chemin) <= plafond
+    except OSError:
+        return False
 
 
 def onglet_qui_parle(dossier=None):
