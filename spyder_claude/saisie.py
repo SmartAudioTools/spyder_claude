@@ -19,6 +19,7 @@ Ce que ce temoin attrape a tort : une ligne effacee au retour arriere, ou laisse
 Entree, garde le micro jusqu'a SAISIE_MAX (45 s) apres la derniere touche.
 """
 
+import os
 import time
 
 from qtpy.QtCore import QEvent, QObject, Qt, QTimer
@@ -32,11 +33,15 @@ _TOUCHES_ENTREE = (Qt.Key_Return, Qt.Key_Enter)
 #: application, ou un menu surgit ; la ligne tapee est toujours la, en attente.
 _RAISONS_SANS_FIN = (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason)
 
-#: [CLA-41] La souris qui bouge (ou la molette) sur une session : le professeur y est, le
+#: [CLA-41] La souris qui bouge (ou la molette) sur la session qui a le clavier : le professeur y est, le
 #: clavier ne doit pas partir ailleurs. Le professeur, 10/12/2026 : « on peux aussi prendre
 #: en compte les mouvements de souris dans la session active ». En memoire SEULEMENT, pas
 #: dans saisie.inst : bouger la souris garde le clavier, mais ne fait pas taire les voix.
-SOURIS_MAX = 10.0
+#: 3 s et non plus 10 (le professeur, 15/12/2026 16:35) : les voix s'enchainent plus vite. Le dock
+#: l'ecrit dans souris.duree : claude-voix.sh attend ainsi toujours autant que le dock QUI TOURNE
+#: retient le clavier (10 s sans ce fichier), sinon une voix partirait sans le focus.
+SOURIS_MAX = 3.0
+FICHIER_SOURIS_DUREE = "souris.duree"
 _SOURIS = (QEvent.MouseMove, QEvent.HoverMove, QEvent.Wheel)
 _derniere_souris = {"t": None}
 
@@ -123,6 +128,12 @@ class TemoinDeSaisie(QObject):
         if pid is not None:
             etat_instances.poser_saisie(pid, self._dossier,
                                         fichier_temoin=etat_instances.FICHIER_SOURIS)
+            try:
+                with open(os.path.join(self._dossier or etat_instances.dossier_etat(),
+                                       FICHIER_SOURIS_DUREE), "w", encoding="utf-8") as fichier:
+                    fichier.write(f"{int(SOURIS_MAX)}\n")
+            except OSError:
+                pass   # la voix garde alors ses 10 s : plus lente, jamais sans le focus
 
     def clore(self):
         pid = self._etat["pid"]
@@ -130,17 +141,25 @@ class TemoinDeSaisie(QObject):
             etat_instances.retirer_saisie(pid, self._dossier)
             self._etat["pid"] = None
 
+    def _a_le_clavier(self):
+        actif = QApplication.focusWidget()
+        return actif is not None and (actif is self._vue or self._vue.isAncestorOf(actif))
+
     def _focus_parti(self):
         """Clore seulement si le clavier a quitte la VUE : passer d'un enfant du terminal
         a un autre (barre de defilement emulee, clic) n'est pas un changement d'onglet."""
-        actif = QApplication.focusWidget()
-        if actif is not None and (actif is self._vue or self._vue.isAncestorOf(actif)):
-            return
-        self.clore()
+        if not self._a_le_clavier():
+            self.clore()
 
     def eventFilter(self, objet, evenement):  # noqa: N802 - API Qt
         genre = evenement.type()
         if genre in _SOURIS:
+            # Seule la session qui a le clavier compte : en survoler une autre, ou le dock
+            # derriere une autre application, ne retient ni clavier ni voix. Le professeur,
+            # 15/12/2026 : « c'est pas sur une session du doc, c'est sur LA session qui
+            # retient le focus ».
+            if not self._a_le_clavier():
+                return False
             _derniere_souris["t"] = time.monotonic()
             self._poser_souris()
         elif genre == QEvent.KeyPress:

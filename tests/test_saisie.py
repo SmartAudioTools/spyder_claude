@@ -15,6 +15,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -25,7 +26,7 @@ from qtpy.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
-from spyder_claude import etat_instances  # noqa: E402
+from spyder_claude import etat_instances, saisie  # noqa: E402
 from spyder_claude.saisie import TemoinDeSaisie  # noqa: E402
 
 
@@ -82,10 +83,20 @@ class TestTemoinDeSaisie(unittest.TestCase):
         self.vue.terminal.setMouseTracking(True)   # sans lui, Qt jette MouseMove avant les filtres
         bouge = lambda: APP.sendEvent(self.vue.terminal, QMouseEvent(  # noqa: E731
             QEvent.MouseMove, QPointF(1, 1), QPointF(1, 1), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        avant = saisie._derniere_souris["t"]
+        with mock.patch.object(saisie.QApplication, "focusWidget", return_value=None):
+            bouge()   # le clavier est ailleurs : survoler ne retient ni voix ni clavier
+        self.assertFalse(os.path.exists(chemin))
+        self.assertEqual(saisie._derniere_souris["t"], avant)
+        focus = mock.patch.object(saisie.QApplication, "focusWidget", return_value=self.vue.terminal)
+        focus.start()
+        self.addCleanup(focus.stop)
         bouge()
         with open(chemin) as fichier:
             self.assertEqual(fichier.read().strip(), "4321")
         self.assertIsNone(self.micro())
+        with open(os.path.join(self.registre, saisie.FICHIER_SOURIS_DUREE)) as fichier:
+            self.assertEqual(float(fichier.read()), saisie.SOURIS_MAX)
         self.pid = 9999
         bouge()   # moins d'une seconde apres : pas de nouvelle ecriture
         with open(chemin) as fichier:
