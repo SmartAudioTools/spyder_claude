@@ -26,8 +26,15 @@ Une erreur d'ecriture est avalee : la garde ne leve jamais d'exception dans le d
 
 Limite connue. Pendant un gel en C++ (emulation ou peinture de Konsole, Wayland), la pile
 Python montrera `_possibly_static_exec` (la boucle d'evenements) ou l'appel Qt en cours, pas
-la fonction C++ qui bloque. C'est attendu : l'etape C (pile native, gdb/py-spy) est faite
-pour ca. La pile dit au moins si le gel est en Python (H3) ou dans Qt (H1/H2).
+la fonction C++ qui bloque. D'ou l'etape C ([SPE-15], 15/12/2026) : les lignes « debut » et
+« suite » (au-dela d'une seconde) disent OU le thread attend (`attente` : etat, fonction du
+noyau, appel systeme, bibliotheques trouvees sur sa pile), et la ligne « fin » a quoi il a passe
+le gel (`compteurs` : processeur obtenu, attente du processeur, defauts de page majeurs, donc
+relecture du disque ou de l'echange, et pressions de la machine).
+Tout se lit dans /proc/self, sans ptrace, et c'est voulu : eu-stack ou gdb ARRETENT le thread ;
+tues pendant qu'il est en attente disque (etat D), ils peuvent laisser un SIGSTOP en file, donc
+tout le dock arrete, ses sessions avec.
+La pile dit au moins si le gel est en Python (H3) ou dans Qt (H1/H2).
 
 Ce que la garde attrape A TORT :
   - un debogueur qui suspend le thread principal (pdb, point d'arret) : « gel » de la duree
@@ -43,6 +50,7 @@ Ce que la garde attrape A TORT :
 
 import json
 import os
+import struct
 import sys
 import threading
 import time
@@ -62,6 +70,79 @@ FENETRE_SORTIES_S = 2.0     # fenetre glissante du compteur de sorties par termi
 VEILLE_DUREE_S = 60.0       # cf. en-tete : marque « veille_probable »
 VEILLE_CPU_PART = 0.05
 PROFONDEUR_PILE = 40
+SEUIL_SUITE_S = 1.0
+OCTETS_DE_PILE = 32768
+ADRESSES_MAX = 60
+
+
+def attente(tid):
+    """Ou le thread `tid` de CE processus attend, sans l'arreter ; {} si /proc est illisible.
+
+    `pile` : les adresses de code trouvees sur sa pile, « bibliotheque+0xdecalage », de la plus
+    recente a la plus ancienne. C'est un balayage, pas un deroulage : des restes d'appels finis
+    s'y glissent. `eu-addr2line -S -e <bibliotheque> <decalage>` donne le nom apres coup."""
+    base = "/proc/self/task/%d/" % tid
+    resultat = {}
+    try:
+        with open(base + "stat") as fichier:
+            resultat["etat"] = fichier.read().rpartition(")")[2].split()[0]
+        with open(base + "wchan") as fichier:
+            resultat["noyau"] = fichier.read()
+        with open(base + "syscall") as fichier:
+            appel = fichier.read().split()
+        if len(appel) < 3:                      # « running » : le thread calcule
+            return resultat
+        resultat["appel"] = " ".join(appel[:4])  # numero, puis trois arguments (descripteur...)
+        sommet, courante = int(appel[-2], 16), int(appel[-1], 16)
+        zones = []
+        with open("/proc/self/maps") as fichier:
+            for ligne in fichier:
+                champs = ligne.split(None, 5)
+                if len(champs) == 6 and "x" in champs[1] and champs[5].startswith("/"):
+                    debut, fin = (int(borne, 16) for borne in champs[0].split("-"))
+                    zones.append((debut, fin, int(champs[2], 16), champs[5].strip()))
+        with open("/proc/self/mem", "rb", buffering=0) as memoire:
+            memoire.seek(sommet)
+            octets = memoire.read(OCTETS_DE_PILE)
+        octets = octets[:len(octets) // 8 * 8]
+        pile = []
+        for (adresse,) in [(courante,)] + list(struct.iter_unpack("=Q", octets)):
+            for debut, fin, decalage, chemin in zones:
+                if debut <= adresse < fin:
+                    pile.append("%s+0x%x" % (chemin, adresse - debut + decalage))
+                    break
+            if len(pile) >= ADRESSES_MAX:
+                break
+        resultat["pile"] = pile
+    except (OSError, ValueError, IndexError, OverflowError):
+        pass
+    return resultat
+
+
+def compteurs(tid):
+    """Cumuls du thread `tid` et de la machine ; une source illisible est omise."""
+    valeurs = {}
+    base = "/proc/self/task/%d/" % tid
+    try:
+        with open(base + "schedstat") as fichier:
+            actif, attente = fichier.read().split()[:2]
+        valeurs["processeur_s"] = int(actif) / 1e9
+        valeurs["attente_processeur_s"] = int(attente) / 1e9
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(base + "stat") as fichier:     # le nom, entre parentheses, peut avoir des espaces
+            valeurs["defauts_majeurs"] = int(fichier.read().rpartition(")")[2].split()[9])
+    except (OSError, ValueError, IndexError):
+        pass
+    for ressource in ("cpu", "memory", "io"):
+        try:
+            with open("/proc/pressure/" + ressource) as fichier:
+                valeurs["pression_%s_s" % ressource] = int(
+                    fichier.readline().rpartition("total=")[2]) / 1e6
+        except (OSError, ValueError):
+            pass
+    return valeurs
 
 
 def garde_desactivee():
@@ -84,6 +165,7 @@ class GardeGel(QObject):
         self._seuil = seuil
         self._periode = periode_ms / 1000.0
         self._principal = threading.get_ident()
+        self._tid = threading.get_native_id()
         # Ecrits par le thread Qt, lus par le thread de garde : des references simples,
         # remplacees d'un bloc (affectation atomique sous le GIL), jamais modifiees en place.
         self._battement = None              # (monotonic, process_time) ; None = pas arme
@@ -154,18 +236,29 @@ class GardeGel(QObject):
 
     def _surveiller(self):
         gel = None                          # battement d'avant le gel, tant qu'il dure
+        vu, cumuls = None, {}               # cumuls lus au dernier battement neuf
+        suite_ecrite = False
         while not self._arret.wait(self._periode):
+            # L'heure AVANT le battement : si ce thread perd la main entre les deux (GIL),
+            # l'ecart est sous-estime, jamais un gel invente.
+            maintenant = time.monotonic()
             battement = self._battement
             if battement is None:
                 continue
-            ecart = time.monotonic() - battement[0]
+            if gel is None and battement is not vu:
+                vu, cumuls = battement, compteurs(self._tid)
+            ecart = maintenant - battement[0]
             if gel is None:
                 if ecart > self._seuil:
-                    gel = battement
+                    gel, suite_ecrite = battement, False
                     self._debut(battement, ecart)
             elif battement is not gel:
-                self._fin(gel, battement)
+                self._fin(gel, battement, cumuls)
                 gel = None
+            elif not suite_ecrite and ecart > SEUIL_SUITE_S:
+                suite_ecrite = True
+                self._ecrire({"type": "suite", "ecart_s": round(ecart, 3),
+                              "attente": attente(self._tid)})
 
     def _pile(self):
         cadre = sys._current_frames().get(self._principal)
@@ -184,17 +277,21 @@ class GardeGel(QObject):
             self._ecrire({"type": "debut", "ecart_s": round(ecart, 3),
                           "cpu_s": round(cpu, 3),
                           "veille_probable": self._veille(ecart, cpu),
+                          "attente": attente(self._tid),
                           "pile": self._pile(), "attributs": self._attributs})
         except Exception:
             pass
 
-    def _fin(self, avant, apres):
+    def _fin(self, avant, apres, cumuls):
         try:
             duree = apres[0] - avant[0]
             cpu = apres[1] - avant[1]
             self._ecrire({"type": "fin", "duree_s": round(duree, 3),
                           "cpu_s": round(cpu, 3),
-                          "veille_probable": self._veille(duree, cpu)})
+                          "veille_probable": self._veille(duree, cpu),
+                          "compteurs": {nom: round(valeur - cumuls[nom], 3)
+                                        for nom, valeur in compteurs(self._tid).items()
+                                        if nom in cumuls}})
         except Exception:
             pass
 

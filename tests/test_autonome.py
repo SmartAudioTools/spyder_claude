@@ -2156,12 +2156,23 @@ class TestGardeGel(Banc):
                 resultat[chemin] = []
         return resultat
 
+    def attendre_la_fin(self):
+        """Attend la ligne « fin » des deux journaux (5 s au plus). Un delai fixe ne suffit pas :
+        QTest.qWait garde le GIL, le thread de garde passe parfois 0,5 s plus tard."""
+        for _ in range(50):
+            QTest.qWait(100)
+            time.sleep(0.01)               # rend le GIL
+            if all(l and l[-1]["type"] == "fin" for l in self.lignes().values()):
+                return
+
     def test_un_gel_de_0_8_s_donne_un_debut_et_une_fin(self):
         f = self.fenetre()
         QTest.qWait(300)                       # premier battement : la garde s'arme
         QTimer.singleShot(0, _geler_le_thread_qt)
-        QTest.qWait(1300)
+        self.attendre_la_fin()
         for chemin, lignes in self.lignes().items():
+            # Machine chargee : l'ecart vu peut depasser 1 s, d'ou une « suite » legitime.
+            lignes = [l for l in lignes if l["type"] != "suite"]
             self.assertEqual([l["type"] for l in lignes], ["debut", "fin"], chemin)
             debut, fin = lignes
             self.assertGreaterEqual(fin["duree_s"], 0.7)
@@ -2170,6 +2181,21 @@ class TestGardeGel(Banc):
             self.assertTrue("_geler_le_thread_qt" in pile or "sleep" in pile, pile)
             self.assertEqual(debut["attributs"]["sessions"], 0)
         self.assertIsNotNone(f._garde_gel)
+
+    def test_un_gel_long_dit_ou_le_thread_attend(self):
+        """[SPE-15] etape C : le thread dort, ni processeur obtenu ni processeur attendu."""
+        self.fenetre()
+        QTest.qWait(300)
+        QTimer.singleShot(0, lambda: time.sleep(2.5))
+        self.attendre_la_fin()
+        for chemin, lignes in self.lignes().items():
+            self.assertEqual([l["type"] for l in lignes], ["debut", "suite", "fin"], chemin)
+            for ligne in lignes[:2]:
+                self.assertEqual(ligne["attente"]["etat"], "S")
+                self.assertIn("nanosleep", ligne["attente"]["noyau"])
+                self.assertIn("libc", ligne["attente"]["pile"][0])
+            self.assertLess(lignes[2]["compteurs"]["processeur_s"], 1.0)
+            self.assertIn("defauts_majeurs", lignes[2]["compteurs"])
 
     def test_sans_gel_aucune_ligne(self):
         self.fenetre()
