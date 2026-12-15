@@ -231,6 +231,7 @@ class TestDicteeDUnAutre(BaseRegistre):
         self.ecrire_instance(os.getpid(), "busy", "a")
         self.ecrire_instance(os.getppid(), "waiting", "b")
         self.poser("dictee.inst", "%d\n" % os.getpid())
+        self.poser("dictee.pid", "%d\n" % os.getpid())
         self.poser("micro-ouvert")
         self.assertEqual(etat_instances.dictee_d_un_autre(vers="b"), os.getpid())
         self.assertIsNone(etat_instances.dictee_d_un_autre(vers="a"))
@@ -240,6 +241,7 @@ class TestDicteeDUnAutre(BaseRegistre):
         self.poser("inst-%d" % os.getpid(), "CW_STATE=waiting\nCW_SINCE=1\nCW_PANE=a\n")
         self.poser("inst-%d" % os.getppid(), "CW_STATE=waiting\nCW_SINCE=1\nCW_PANE=b\n")
         self.poser("dictee.inst", "%d\n" % os.getpid())
+        self.poser("dictee.pid", "%d\n" % os.getpid())
         self.poser("micro-ouvert")
         self.assertIsNone(etat_instances.dictee_d_un_autre(vers="a"))
         self.assertEqual(etat_instances.dictee_d_un_autre(vers="b"), os.getpid())
@@ -248,6 +250,7 @@ class TestDicteeDUnAutre(BaseRegistre):
         """Meta+D : le texte se tape dans la fenetre ACTIVE, aucun onglet ne doit prendre le clavier."""
         self.ecrire_instance(os.getppid(), "waiting", "b")
         self.poser("dictee.inst", "fenetre\n")
+        self.poser("dictee.pid", "%d\n" % os.getpid())
         self.poser("micro-ouvert")
         self.assertIsNotNone(etat_instances.dictee_d_un_autre(vers="b"))
         self.assertIsNotNone(etat_instances.dictee_d_un_autre(vers=None))
@@ -268,6 +271,21 @@ class TestDicteeDUnAutre(BaseRegistre):
         self.poser("dictee.pid", "%d\n" % PID_MORT)
         self.poser("micro-demande")
         self.assertIsNone(etat_instances.dictee_d_un_autre(vers="b"))
+
+    def test_aud20_j5_micro_ouvert_d_une_dictee_morte_ignore(self):
+        """[AUD-20] FO12, J5 : dictee tuee micro ouvert, le clavier restait retenu 330 s."""
+        self.ecrire_instance(os.getppid(), "waiting", "b")
+        self.poser("dictee.inst", "1111\n")
+        self.poser("dictee.pid", "%d\n" % PID_MORT)
+        self.poser("micro-ouvert")
+        self.assertIsNone(etat_instances.dictee_d_un_autre(vers="b"))
+
+    def test_aud20_fo13_demande_perimee(self):
+        etat_instances.deposer_demande_de_focus("b")
+        self.assertFalse(etat_instances.demande_de_focus_perimee())
+        chemin = os.path.join(self.registre, etat_instances.FICHIER_FOCUS)
+        os.utime(chemin, (os.stat(chemin).st_mtime - 10,) * 2)
+        self.assertTrue(etat_instances.demande_de_focus_perimee())
 
     def test_fo3_micro_demande_perime_ignore(self):
         self.ecrire_instance(os.getppid(), "waiting", "b")

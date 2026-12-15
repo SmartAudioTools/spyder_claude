@@ -1829,6 +1829,129 @@ class TestSaisieGardeLeClavier(Banc):
         self.rougir(f, a)
         self.assertEqual(self.clavier(f), [a])
 
+    def test_aud20_fo11_deux_rouges_retenus_servis_l_un_apres_l_autre(self):
+        """[AUD-20] FO11 : rouges pendant une frappe, aucun ne recevait le clavier apres Entree."""
+        f, a, b = self.preparer()
+        os.remove(os.path.join(etat_instances.dossier_etat(), "inst-%d" % os.getpid()))
+        c = f.ouvrir_session()
+        c.setFocus()
+        APP.processEvents()
+        etat_instances.poser_saisie(1234)
+        self.rougir(f, b)
+        self.rougir(f, a)
+        self.assertEqual(self.clavier(f), [c])
+        etat_instances.retirer_saisie(1234)
+        for attendu in (b, b):                     # b reste servi tant qu'il n'a pas sa reponse
+            saisie._derniere_souris["t"] = None
+            f.relire_le_registre()
+            APP.processEvents()
+            self.assertEqual(self.clavier(f), [attendu])
+        f._fond_demande(b, "#000000")              # b a sa reponse
+        saisie._derniere_souris["t"] = None
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+
+    def test_aud20_fo13_demande_pour_un_onglet_inconnu_laissee_a_l_autre(self):
+        f, a, _b = self.preparer()
+        saisie._derniere_souris["t"] = None
+        etat_instances.deposer_demande_de_focus("onglet-du-panneau")
+        f.relire_le_registre()
+        self.assertEqual(etat_instances.demande_de_focus(consommer=False), "onglet-du-panneau")
+        chemin = os.path.join(etat_instances.dossier_etat(), etat_instances.FICHIER_FOCUS)
+        os.utime(chemin, (time.time() - 10,) * 2)
+        f.relire_le_registre()
+        self.assertIsNone(etat_instances.demande_de_focus(consommer=False))
+        self.assertEqual(self.clavier(f), [a])
+
+    def test_aud20_fo12_voix_refusee_puis_suivie(self):
+        """[AUD-20] FO12 : clavier refuse (depot masque) au debut de la voix, jamais redonne."""
+        f, a, b = self.preparer()
+        saisie._derniere_souris["t"] = None
+        self.parler_pour_b()
+        with mock.patch.object(f, "_est_masquee", return_value=True):
+            f.relire_le_registre()
+            self.assertEqual(self.clavier(f), [a])
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def temoin(self, nom):
+        try:
+            with open(os.path.join(etat_instances.dossier_etat(), nom)) as fichier:
+                return fichier.read().strip()
+        except OSError:
+            return None
+
+    def test_aud20_fo1_le_cadre_est_donne_avant_la_voix(self):
+        """[AUD-20] FO1 : « la voix ne devrait jamais commencer sans le cadre »."""
+        f, a, b = self.preparer()
+        saisie._derniere_souris["t"] = None
+        jeton = "%d %s" % (os.getpid(), f.identifiant_de(b))
+        self.registre("cadre-voulu", jeton + "\n")
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+        self.assertEqual(self.temoin("cadre-donne"), jeton)
+        # Servi : le professeur reprend une autre session, le battement suivant ne lui reprend rien.
+        f.activer_session(f.identifiant_de(a))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+
+    def test_aud20_fo1_un_rouge_en_file_ne_reprend_pas_le_cadre(self):
+        """Relecture du 15/12/2026 : voix.pid pas encore ecrit, un rouge en file passait devant la voix."""
+        for par_l_arbitre in (False, True):
+            with self.subTest(par_l_arbitre=par_l_arbitre):
+                f, a, b = self.preparer()
+                etat_instances.poser_saisie(1234)
+                self.rougir(f, a)
+                f._rouges[:] = [a]
+                c = f.ouvrir_session()
+                c.setFocus()
+                APP.processEvents()
+                etat_instances.retirer_saisie(1234)
+                saisie._derniere_souris["t"] = None
+                if par_l_arbitre:
+                    etat_instances.deposer_demande_de_focus(f.identifiant_de(b))
+                else:
+                    self.registre("cadre-voulu", "%d %s\n" % (os.getpid(), f.identifiant_de(b)))
+                for _ in range(2):
+                    f.relire_le_registre()
+                    APP.processEvents()
+                    self.assertEqual(self.clavier(f), [b])
+                f._clavier_promis -= 10            # la voix est finie depuis longtemps
+                f.relire_le_registre()
+                APP.processEvents()
+                self.assertEqual(self.clavier(f), [a])
+
+    def test_aud20_fo1_le_cadre_attend_saisie_et_masquage(self):
+        f, a, b = self.preparer()
+        saisie._derniere_souris["t"] = None
+        self.registre("cadre-voulu", "%d %s\n" % (os.getpid(), f.identifiant_de(b)))
+        self.assertTrue(etat_instances.poser_saisie(1234))
+        f.relire_le_registre()
+        self.assertEqual((self.clavier(f), self.temoin("cadre-donne")), ([a], None))
+        etat_instances.retirer_saisie(1234)
+        with mock.patch.object(f, "_est_masquee", side_effect=lambda v: v is b):
+            f.relire_le_registre()
+            self.assertEqual((self.clavier(f), self.temoin("cadre-donne")), ([a], None))
+            self.assertIn("%s masque" % f.identifiant_de(b), self.temoin("dock-cadre"))
+        f.relire_le_registre()
+        self.assertIn("%s affiche" % f.identifiant_de(b), self.temoin("dock-cadre"))
+        self.assertEqual(self.temoin("dock-cadre").split()[0], str(os.getpid()))
+        self.assertIsNotNone(self.temoin("cadre-donne"))
+
+    def test_aud20_fo1_jamais_pendant_la_voix_d_une_autre(self):
+        f, a, b = self.preparer()
+        saisie._derniere_souris["t"] = None
+        self.parler_pour_b()
+        self.registre("cadre-voulu", "%d %s\n" % (os.getpid(), f.identifiant_de(a)))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertIsNone(self.temoin("cadre-donne"))
+        self.assertEqual(self.clavier(f), [b])
+
     def test_aud20_fo8_une_session_ouverte_par_une_autre_laisse_le_clavier(self):
         """[AUD-20] FO8 : un worker ouvert pendant la frappe prenait le clavier."""
         for mosaique in (True, False):
@@ -1912,6 +2035,7 @@ class TestSaisieGardeLeClavier(Banc):
     def dicter_a(self, pid, age=0):
         self.registre("micro-ouvert", "")
         self.registre("dictee.inst", "%d\n" % pid)
+        self.registre("dictee.pid", "%d\n" % os.getpid())
         if age:
             chemin = os.path.join(etat_instances.dossier_etat(), "micro-ouvert")
             os.utime(chemin, (time.time() - age,) * 2)

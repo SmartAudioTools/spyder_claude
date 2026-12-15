@@ -115,6 +115,17 @@ class TestTemoinDeSaisie(unittest.TestCase):
             self.touche(touche, texte, mods)
             self.assertIsNone(self.micro())
 
+    def test_aud20_fo14_collage_et_touches_de_correction(self):
+        """[AUD-20] FO14 : le collage ouvre la saisie ; fleches et retour arriere la prolongent."""
+        self.touche(Qt.Key_V, "", Qt.ControlModifier | Qt.ShiftModifier)
+        self.assertEqual(self.micro(), 4321)
+        chemin = os.path.join(self.registre, "saisie.inst")
+        for touche in (Qt.Key_Left, Qt.Key_Backspace):
+            os.utime(chemin, (1, 1))
+            self.assertIsNone(self.micro())              # perimee
+            self.touche(touche)
+            self.assertEqual(self.micro(), 4321)
+
     def test_les_raccourcis_ne_prennent_pas_le_micro(self):
         self.touche(Qt.Key_O, "\x0f", Qt.ControlModifier)       # Ctrl+O
         self.touche(Qt.Key_Up)                                   # historique

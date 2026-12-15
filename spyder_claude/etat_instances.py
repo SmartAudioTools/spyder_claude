@@ -196,6 +196,17 @@ def demande_de_focus(dossier=None, consommer=True):
     return identifiant or None
 
 
+#: Une demande pour un onglet inconnu ici est laissee ce temps a l'autre lecteur (dock et
+#: panneau lisent le meme fichier), puis retiree : elle volerait sinon le clavier plus tard.
+FOCUS_INCONNU_PLAFOND = 3
+
+
+def demande_de_focus_perimee(dossier=None):
+    """Vrai si la demande attend depuis plus de FOCUS_INCONNU_PLAFOND secondes ([AUD-20] FO13)."""
+    return not _temoin_frais(os.path.join(dossier or dossier_etat(), FICHIER_FOCUS),
+                             FOCUS_INCONNU_PLAFOND)
+
+
 def deposer_demande_de_focus(identifiant, dossier=None):
     """Ecrit une demande d'activation. N'existe que pour les tests et le diagnostic.
 
@@ -235,6 +246,7 @@ SAISIE_RAFRAICHIR = 1.0
 #: Ecrits par claude-voix.sh : le lecteur qui parle (preuve de vie) et l'instance pour qui.
 FICHIER_VOIX_PID = "voix.pid"
 FICHIER_VOIX_POUR = "voix.pour"
+FICHIER_DOCK_CADRE = "dock-cadre"
 
 
 def poser_saisie(pid, dossier=None, maintenant=None, fichier_temoin=FICHIER_SAISIE):
@@ -257,6 +269,49 @@ def poser_saisie(pid, dossier=None, maintenant=None, fichier_temoin=FICHIER_SAIS
     except OSError:
         return False
     return True
+
+
+def _ecrire_temoin(nom, texte, dossier=None):
+    """Ecrit d'un bloc un temoin du registre. Rend True s'il est ecrit."""
+    chemin = os.path.join(dossier or dossier_etat(), nom)
+    try:
+        provisoire = "%s.%d" % (chemin, os.getpid())
+        with open(provisoire, "w", encoding="utf-8") as fichier:
+            fichier.write(texte)
+        os.replace(provisoire, chemin)
+    except OSError:
+        return False
+    return True
+
+
+def publier_cadres(affiches, masques, dossier=None):
+    """[AUD-20] FO1 : les sessions dont CE dock porte le cadre. Lu par claude-voix.sh, qui ne fait
+    attendre le cadre qu'a celles-la."""
+    return _ecrire_temoin(FICHIER_DOCK_CADRE, "%d\n%s" % (os.getpid(), "".join(
+        ["%s affiche\n" % i for i in affiches] + ["%s masque\n" % i for i in masques])), dossier)
+
+
+def cadre_voulu(dossier=None):
+    """(jeton, identifiant d'onglet) d'une voix qui attend le cadre, ou None. Servie ou morte : None."""
+    dossier = dossier or dossier_etat()
+    try:
+        with open(os.path.join(dossier, "cadre-voulu"), encoding="utf-8") as fichier:
+            jeton = fichier.read().strip()
+        pid, identifiant = jeton.split()
+        pid = int(pid)
+    except (OSError, ValueError):
+        return None
+    try:
+        with open(os.path.join(dossier, "cadre-donne"), encoding="utf-8") as fichier:
+            if fichier.read().strip() == jeton:
+                return None
+    except OSError:
+        pass
+    return (jeton, identifiant) if _vivant(pid) else None
+
+
+def donner_cadre(jeton, dossier=None):
+    return _ecrire_temoin("cadre-donne", jeton + "\n", dossier)
 
 
 def retirer_saisie(pid, dossier=None):
@@ -310,12 +365,11 @@ def dictee_d_un_autre(vers=None, dossier=None):
     l'arbitre ou un fond rouge vers un TROISIEME onglet passait.
 
     `vers` : identifiant d'onglet ; None = on ne sait pas ou irait le clavier, donc retenu.
-    Temoin : micro-ouvert (micro REELLEMENT ouvert), pas dictee.pid, qui vit jusqu'au bilan de
-    fin (jusqu'a 30 s apres le texte remis) et retiendrait le clavier sans raison ; ignore
-    au-dela de MICRO_OUVERT_PLAFOND.
+    Temoin : micro-ouvert (micro REELLEMENT ouvert), ignore au-dela de MICRO_OUVERT_PLAFOND, et
+    dictee.pid vivant. dictee.pid seul ne suffit pas : il vit encore pendant la transcription.
     [AUD-20] FO3 (12/12/2026) : micro-demande, pose par claude-dictee.sh avec dictee.inst et
-    retire avec micro-ouvert, couvre le trou entre le lancement et le premier son (pause des
-    lecteurs, bascule HFP, delegation : jusqu'a ~35 s) ; il ne compte que si dictee.pid vit.
+    retire a la fermeture du micro, couvre le trou entre le lancement et le premier son (pause des
+    lecteurs, bascule HFP, delegation : jusqu'a ~35 s).
     [AUD-20] FO6 : dictee.inst = « fenetre » (Meta+D, texte tape dans la fenetre ACTIVE) rend
     la chaine "fenetre" - aucun onglet n'est alors la session dictee, tout est retenu.
     """
@@ -326,15 +380,17 @@ def dictee_d_un_autre(vers=None, dossier=None):
         dicte = dicte if dicte == "fenetre" else int(dicte)
     except (OSError, ValueError):
         return None
-    if not _temoin_frais(os.path.join(dossier, "micro-ouvert"), MICRO_OUVERT_PLAFOND):
-        if not _temoin_frais(os.path.join(dossier, "micro-demande"), MICRO_DEMANDE_PLAFOND):
-            return None
-        try:
-            with open(os.path.join(dossier, "dictee.pid"), encoding="utf-8") as fichier:
-                if not _vivant(int(fichier.read().strip())):
-                    return None
-        except (OSError, ValueError):
-            return None
+    if not _temoin_frais(os.path.join(dossier, "micro-ouvert"), MICRO_OUVERT_PLAFOND) \
+            and not _temoin_frais(os.path.join(dossier, "micro-demande"), MICRO_DEMANDE_PLAFOND):
+        return None
+    # [AUD-20] FO12, J5 : une dictee tuee sans son trap laisse ses temoins ; sans cette preuve de
+    # vie, le clavier restait retenu jusqu'a 330 s.
+    try:
+        with open(os.path.join(dossier, "dictee.pid"), encoding="utf-8") as fichier:
+            if not _vivant(int(fichier.read().strip())):
+                return None
+    except (OSError, ValueError):
+        return None
     # pid_de_l_onglet et non lire_instances : sous le compte isole l'onglet n'est que dans CW_PANE.
     # Sans lui la session qui parle passait pour « un autre » que sa propre dictee, ouverte des le
     # debut de sa voix (CLA-40) : le cadre restait ailleurs (le professeur, 15/12/2026 19:47).

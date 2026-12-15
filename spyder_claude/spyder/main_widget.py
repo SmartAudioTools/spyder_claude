@@ -79,7 +79,7 @@ from spyder_konsole import konsole_view
 from spyder_konsole.konsole_view import VueKonsole
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import TemoinDeSaisie, clavier_libre_pour, clavier_protege
+from spyder_claude.saisie import TemoinDeSaisie, clavier_libre_pour, clavier_protege, prochain_rouge
 from spyder_claude.mosaique import Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -137,6 +137,7 @@ class PanneauClaude(PluginMainWidget):
         #: etat deduit du fond que la session a demande par OSC 11, par vue — le repli
         #: quand le registre ne la connait pas (cf. _fond_demande).
         self._etats_osc = {}
+        self._rouges = []    # vues passees en attente, pas encore servies ([AUD-20] FO11)
         #: derniere vitesse de depense appliquee, par vue (centimes/heure, ou None) —
         #: garde de changement, comme `_etats`, pour ne repeindre le tachymetre que
         #: lorsque la valeur a reellement bouge.
@@ -710,6 +711,8 @@ class PanneauClaude(PluginMainWidget):
             self._identifiants_fermes.add(identifiant)
         self._etats.pop(vue, None)
         self._etats_osc.pop(vue, None)
+        if vue in self._rouges:
+            self._rouges.remove(vue)
         self._dernieres_vitesses.pop(vue, None)
         self._conversations.pop(vue, None)
         # Le bandeau de nouvelle session est enfant de la vue, detruit avec elle : seul
@@ -1832,8 +1835,20 @@ class PanneauClaude(PluginMainWidget):
             self._etats[vue] = etat
             self._appliquer_etat(vue, etat)
             # [AUD-20] FO4 : memes gardes que le dock (saisie, souris, echange d'une autre).
-            if etat == "waiting" and clavier_libre_pour(self._identifiants.get(vue)):
-                self.activer_session(self._identifiants.get(vue))
+            if etat == "waiting":
+                if vue not in self._rouges:
+                    self._rouges.append(vue)
+                self._servir_les_rouges()
+
+    def _servir_les_rouges(self):
+        """Le clavier a la plus ancienne session en attente, des qu'il est libre ([AUD-20] FO11)."""
+        actif = self.focusWidget()
+        active = next((v for v in self._vues if actif is not None
+                       and (v is actif or v.isAncestorOf(actif))), None)
+        vue = prochain_rouge(self._rouges, self._etats, active)
+        if vue is not None and clavier_libre_pour(self._identifiants.get(vue)):
+            self._rouges.remove(vue)
+            self.activer_session(self._identifiants.get(vue))
 
     def _appliquer_etat(self, vue, etat):
         """Fond du terminal, fond de l'onglet, bandeau de la cellule."""
@@ -1871,15 +1886,16 @@ class PanneauClaude(PluginMainWidget):
         # prise de parole non notee, toutes deux servies a la fermeture du micro.
         cible = etat_instances.demande_de_focus(consommer=False)
         if cible and etat_instances.dictee_d_un_autre(vers=cible) is None:
-            etat_instances.demande_de_focus()
-            self.activer_session(cible)
+            # [AUD-20] FO13 : onglet inconnu ici, la demande reste un moment pour le dock.
+            if self.activer_session(cible) or etat_instances.demande_de_focus_perimee():
+                etat_instances.demande_de_focus()
         parle = etat_instances.onglet_qui_parle()
         if parle != getattr(self, "_parle_avant", None):
             if parle and etat_instances.dictee_d_un_autre(vers=parle) is not None:
                 return
-            self._parle_avant = parle
-            if parle:
-                self.activer_session(parle)
+            # [AUD-20] FO12 : notee seulement si le clavier est donne.
+            self._parle_avant = parle if parle and self.activer_session(parle) else None
+        self._servir_les_rouges()
 
     def activer_session(self, identifiant):
         """Donne le clavier a la session designee. Retourne True si elle existe.

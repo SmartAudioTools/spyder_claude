@@ -8,7 +8,7 @@ j'ai fait le enter, le focus part sur la session qui commence a me parler juste 
 
 Ce filtre d'evenements, pose sur chaque vue comme BarreDefilementEmulee, tient le temoin
 `saisie.inst` du registre (etat_instances.poser_saisie / retirer_saisie) :
-  - une touche IMPRIMABLE (sans Ctrl ni Alt) le pose ou le rafraichit ;
+  - une touche IMPRIMABLE (sans Ctrl ni Alt) ou un collage le pose ; toute touche le rafraichit ;
   - Entree (sans Maj), Echap, Ctrl+C le retirent : le message est valide ou abandonne ;
   - la perte du clavier par l'onglet le retire aussi (changement d'onglet, clic dans une
     autre session), SAUF le passage a une autre application : la ligne tapee attend.
@@ -64,8 +64,26 @@ def clavier_libre_pour(identifiant=None):
     return not clavier_protege() and not etat_instances.echange_d_un_autre(vers=identifiant)
 
 
+def prochain_rouge(rouges, etats, active):
+    """La session passee en attente qui doit recevoir le clavier, ou None ([AUD-20] FO11).
+
+    `rouges` : vues en attente, la plus ancienne en tete (epuree ici de celles qui ne le sont
+    plus, et de celle qui a deja le clavier). Aucune tant que la session au clavier est elle-meme
+    en attente : deux rouges se prenaient le clavier, et la premiere restait sans reponse.
+    """
+    rouges[:] = [v for v in rouges if v is not active and etats.get(v) == "waiting"]
+    if active is not None and etats.get(active) == "waiting":
+        return None
+    return rouges[0] if rouges else None
+
+
 def touche_ouvre_la_saisie(touche, modificateurs, texte):
-    """Une touche qui ecrit un caractere dans la ligne de saisie."""
+    """Une touche qui ecrit un caractere dans la ligne de saisie, ou qui y colle un texte."""
+    if touche == Qt.Key_V and modificateurs & Qt.ControlModifier \
+            and modificateurs & Qt.ShiftModifier:
+        return True
+    if touche == Qt.Key_Insert and modificateurs & Qt.ShiftModifier:
+        return True
     if modificateurs & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
         return False
     return bool(texte) and texte.isprintable()
@@ -172,7 +190,9 @@ class TemoinDeSaisie(QObject):
             touche, mods = evenement.key(), evenement.modifiers()
             if touche_close_la_saisie(touche, mods):
                 self.clore()
-            elif touche_ouvre_la_saisie(touche, mods, evenement.text()):
+            elif self.en_saisie or touche_ouvre_la_saisie(touche, mods, evenement.text()):
+                # [AUD-20] FO14 : saisie ouverte, toute touche la prolonge (retour arriere,
+                # fleches, Maj+Entree), pas seulement les caracteres.
                 self._poser()
         elif (genre == QEvent.FocusOut and self.en_saisie
               and evenement.reason() not in _RAISONS_SANS_FIN):
