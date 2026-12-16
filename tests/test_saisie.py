@@ -143,9 +143,9 @@ class TestTemoinDeSaisie(unittest.TestCase):
         self.temoin._entretien.timeout.emit()
         self.assertEqual(self.micro(), 4321)
         self.temoin._touche -= saisie.BROUILLON_MAX              # abandonne depuis longtemps
-        os.utime(chemin, (1, 1))
-        self.temoin._entretien.timeout.emit()
+        self.temoin._entretien.timeout.emit()                    # retire, pas seulement perime
         self.assertIsNone(self.micro())
+        self.assertTrue(saisie.brouillon_en_cours(self.vue))     # les rouges attendent toujours
         self.assertFalse(self.temoin._entretien.isActive())
         self.touche(Qt.Key_B, "b")                               # il reprend
         self.assertEqual(self.micro(), 4321)

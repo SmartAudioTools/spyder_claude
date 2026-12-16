@@ -47,9 +47,9 @@ _RAISONS_SANS_FIN = (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason)
 SOURIS_MAX = 3.0
 FICHIER_SOURIS_DUREE = "souris.duree"
 #: [CLA-63] Un message commence et pas envoye fait attendre les voix tout ce temps apres la derniere
-#: touche (45 s avant : une voix prenait le clavier au milieu d'un message). Sous les 330 s de
-#: claude-voix.sh (ATTENTE_MICRO_MAX), ou une voix retenue se force.
-BROUILLON_MAX = 300
+#: touche, puis saisie.inst est RETIRE. Une minute : le professeur, 16/12/2026 (« 5 min c'est trop
+#: long »). Reste sous les 330 s de claude-voix.sh (ATTENTE_MICRO_MAX), ou une voix retenue se force.
+BROUILLON_MAX = 60
 #: Rafraichissement de saisie.inst pendant une pause, bien sous etat_instances.SAISIE_MAX (45 s) :
 #: un dock tue en pleine saisie ne fait donc taire les voix que 45 s.
 BROUILLON_ENTRETIEN = 10
@@ -184,11 +184,13 @@ class TemoinDeSaisie(QObject):
             etat_instances.poser_saisie(pid, self._dossier)
 
     def _entretenir(self):
-        """Le message n'est pas parti : saisie.inst reste frais, jusqu'a BROUILLON_MAX."""
-        if time.monotonic() - self._touche < BROUILLON_MAX:
+        """Le message n'est pas parti : saisie.inst reste frais, jusqu'a BROUILLON_MAX.
+        Retire ensuite, sans attendre ses 45 s de peremption ; le brouillon, lui, reste ouvert."""
+        if time.monotonic() - self._touche < BROUILLON_MAX - 1:   # 1 s : jeu du minuteur
             self._poser()
         else:
             self._entretien.stop()
+            self._retirer()
 
     def _poser_souris(self):
         # [CLA-63] souris.inst : la voix d'une autre session attend au lieu de parler sans le
@@ -211,6 +213,9 @@ class TemoinDeSaisie(QObject):
     def clore(self):
         self.brouillon = False
         self._entretien.stop()
+        self._retirer()
+
+    def _retirer(self):
         pid = self._etat["pid"]
         if pid is not None:
             etat_instances.retirer_saisie(pid, self._dossier)
