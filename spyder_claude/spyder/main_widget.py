@@ -79,7 +79,8 @@ from spyder_konsole import konsole_view
 from spyder_konsole.konsole_view import VueKonsole
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import TemoinDeSaisie, clavier_libre_pour, clavier_protege, prochain_rouge
+from spyder_claude.saisie import (TemoinDeSaisie, brouillon_en_cours, clavier_libre_pour,
+                                  clavier_protege, etat_change, message_parti, prochain_rouge)
 from spyder_claude.mosaique import Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -1624,6 +1625,7 @@ class PanneauClaude(PluginMainWidget):
         for vue, identifiant in list(self._identifiants.items()):
             etat = etats.get(identifiant, self._etats_osc.get(vue))
             if etat != self._etats.get(vue):
+                etat_change(vue, self._etats.get(vue), etat)
                 self._etats[vue] = etat
                 self._appliquer_etat(vue, etat)
 
@@ -1832,6 +1834,7 @@ class PanneauClaude(PluginMainWidget):
         self._etats_osc[vue] = etat = connues.get(couleur.lower(), "busy")
         if (self._identifiants.get(vue) not in etat_instances.etats_par_onglet()
                 and etat != self._etats.get(vue)):
+            etat_change(vue, self._etats.get(vue), etat)
             self._etats[vue] = etat
             self._appliquer_etat(vue, etat)
             # [AUD-20] FO4 : memes gardes que le dock (saisie, souris, echange d'une autre).
@@ -1846,9 +1849,14 @@ class PanneauClaude(PluginMainWidget):
         active = next((v for v in self._vues if actif is not None
                        and (v is actif or v.isAncestorOf(actif))), None)
         vue = prochain_rouge(self._rouges, self._etats, active)
-        if vue is not None and clavier_libre_pour(self._identifiants.get(vue)):
+        if vue is not None and not brouillon_en_cours(active) \
+                and clavier_libre_pour(self._identifiants.get(vue)):
             self._rouges.remove(vue)
-            self.activer_session(self._identifiants.get(vue))
+            donne = self.activer_session(self._identifiants.get(vue))
+            etat_instances.tracer_dictee(
+                "panneau Spyder : session en attente %s -> clavier %s (pris a %s)" % (
+                    self._identifiants.get(vue), "donne" if donne else "REFUSE",
+                    self._identifiants.get(active)))
 
     def _appliquer_etat(self, vue, etat):
         """Fond du terminal, fond de l'onglet, bandeau de la cellule."""
@@ -1952,4 +1960,5 @@ class PanneauClaude(PluginMainWidget):
         if texte:
             vue.envoyer(texte)
         if valider:
-            self._differer(vue, self.PAUSE_VALIDATION_DICTEE, lambda: vue.envoyer("\r"))
+            self._differer(vue, self.PAUSE_VALIDATION_DICTEE,
+                           lambda: (vue.envoyer("\r"), message_parti(vue)))

@@ -15,8 +15,12 @@ Ce filtre d'evenements, pose sur chaque vue comme BarreDefilementEmulee, tient l
 claude-voix.sh met alors toute parole en file (contrat : SmartOS_essais/equipe/w102/
 contrat_saisie.md), et le panneau ne deplace plus le clavier tant que le temoin vit.
 
+Tant que le message n'est pas parti, le dock entretient le temoin ([CLA-63]) : sa date ne dit
+plus « derniere touche », et une pause de reflexion ne rend ni la parole ni le clavier.
+
 Ce que ce temoin attrape a tort : une ligne effacee au retour arriere, ou laissee la sans
-Entree, garde le micro jusqu'a SAISIE_MAX (45 s) apres la derniere touche.
+Entree, garde le micro jusqu'a BROUILLON_MAX apres la derniere touche, et les sessions en attente
+(rouges) jusqu'a Entree, Echap ou un changement d'onglet.
 """
 
 import os
@@ -42,6 +46,13 @@ _RAISONS_SANS_FIN = (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason)
 #: retient le clavier (10 s sans ce fichier), sinon une voix partirait sans le focus.
 SOURIS_MAX = 3.0
 FICHIER_SOURIS_DUREE = "souris.duree"
+#: [CLA-63] Un message commence et pas envoye fait attendre les voix tout ce temps apres la derniere
+#: touche (45 s avant : une voix prenait le clavier au milieu d'un message). Sous les 330 s de
+#: claude-voix.sh (ATTENTE_MICRO_MAX), ou une voix retenue se force.
+BROUILLON_MAX = 300
+#: Rafraichissement de saisie.inst pendant une pause, bien sous etat_instances.SAISIE_MAX (45 s) :
+#: un dock tue en pleine saisie ne fait donc taire les voix que 45 s.
+BROUILLON_ENTRETIEN = 10
 _SOURIS = (QEvent.MouseMove, QEvent.HoverMove, QEvent.Wheel)
 _derniere_souris = {"t": None}
 
@@ -62,6 +73,31 @@ def clavier_libre_pour(identifiant=None):
     """L'onglet peut prendre le clavier sans geste du professeur : ni saisie ni souris en cours,
     ni echange vocal d'une autre session ([AUD-20] FO2, FO4, FO8)."""
     return not clavier_protege() and not etat_instances.echange_d_un_autre(vers=identifiant)
+
+
+def brouillon_en_cours(vue):
+    """Un texte tape dans `vue` et ni envoye ni abandonne, sans limite de temps ([CLA-63]).
+
+    saisie.inst expire 45 s apres la derniere touche (il fait taire les voix) : passe ce delai,
+    une session au rouge prenait le clavier au milieu d'un message. Un rouge, lui, peut attendre.
+    """
+    temoin = getattr(vue, "temoin_de_saisie", None)
+    return temoin is not None and temoin.brouillon
+
+
+def message_parti(vue):
+    """La ligne de `vue` est partie sans touche Entree : dictee validee par le dock ([CLA-63])."""
+    temoin = getattr(vue, "temoin_de_saisie", None)
+    if temoin is not None:
+        temoin.clore()
+
+
+def etat_change(vue, avant, apres):
+    """Une session qui quitte l'attente a recu sa reponse : un choix se valide par son seul
+    chiffre, sans Entree, et laisserait sinon un brouillon ouvert ([CLA-63]).
+    Etat inconnu (None : entree du registre absente un instant) : rien n'est dit parti."""
+    if avant == "waiting" and apres not in (None, "waiting"):
+        message_parti(vue)
 
 
 def prochain_rouge(rouges, etats, active):
@@ -115,6 +151,12 @@ class TemoinDeSaisie(QObject):
         # detruite (onglet ferme en pleine frappe) retire le temoin sans passer par `self`,
         # dont l'enveloppe Python peut deja etre partie. Sinon 45 s de silence.
         self._etat = {"pid": None, "relu": 0.0}
+        self.brouillon = False   # meme sans PID connu (shell, session qui demarre)
+        self._touche = 0.0       # monotonic de la derniere touche de ce brouillon
+        self._entretien = QTimer(self)
+        self._entretien.setInterval(BROUILLON_ENTRETIEN * 1000)
+        self._entretien.timeout.connect(self._entretenir)
+        vue.temoin_de_saisie = self
         etat, dossier_ = self._etat, dossier
         vue.destroyed.connect(
             lambda *_: etat["pid"] is not None
@@ -141,6 +183,13 @@ class TemoinDeSaisie(QObject):
         if pid is not None:
             etat_instances.poser_saisie(pid, self._dossier)
 
+    def _entretenir(self):
+        """Le message n'est pas parti : saisie.inst reste frais, jusqu'a BROUILLON_MAX."""
+        if time.monotonic() - self._touche < BROUILLON_MAX:
+            self._poser()
+        else:
+            self._entretien.stop()
+
     def _poser_souris(self):
         # [CLA-63] souris.inst : la voix d'une autre session attend au lieu de parler sans le
         # focus. Une recherche du PID au plus par seconde (MouseMove arrive en rafale).
@@ -160,6 +209,8 @@ class TemoinDeSaisie(QObject):
                 pass   # la voix garde alors ses 10 s : plus lente, jamais sans le focus
 
     def clore(self):
+        self.brouillon = False
+        self._entretien.stop()
         pid = self._etat["pid"]
         if pid is not None:
             etat_instances.retirer_saisie(pid, self._dossier)
@@ -190,11 +241,14 @@ class TemoinDeSaisie(QObject):
             touche, mods = evenement.key(), evenement.modifiers()
             if touche_close_la_saisie(touche, mods):
                 self.clore()
-            elif self.en_saisie or touche_ouvre_la_saisie(touche, mods, evenement.text()):
+            elif self.brouillon or touche_ouvre_la_saisie(touche, mods, evenement.text()):
+                self.brouillon = True
+                self._touche = time.monotonic()
+                self._entretien.start()
                 # [AUD-20] FO14 : saisie ouverte, toute touche la prolonge (retour arriere,
                 # fleches, Maj+Entree), pas seulement les caracteres.
                 self._poser()
-        elif (genre == QEvent.FocusOut and self.en_saisie
+        elif (genre == QEvent.FocusOut and self.brouillon
               and evenement.reason() not in _RAISONS_SANS_FIN):
             # Differe : pendant FocusOut, le nouveau detenteur n'est pas encore sur.
             QTimer.singleShot(0, self._focus_parti)

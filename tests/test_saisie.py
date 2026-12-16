@@ -132,6 +132,41 @@ class TestTemoinDeSaisie(unittest.TestCase):
         self.touche(Qt.Key_PageUp)
         self.assertIsNone(self.micro())
 
+    def test_cla63_un_message_non_envoye_garde_le_micro_pendant_une_pause(self):
+        """[CLA-63] Une voix prenait le clavier 45 s apres la derniere touche, message pas parti."""
+        chemin = os.path.join(self.registre, "saisie.inst")
+        self.touche(Qt.Key_A, "a")
+        self.assertTrue(self.temoin._entretien.isActive())
+        self.assertLess(self.temoin._entretien.interval(), etat_instances.SAISIE_MAX * 1000)
+        os.utime(chemin, (1, 1))                                 # les 45 s sont passees
+        self.assertIsNone(self.micro())
+        self.temoin._entretien.timeout.emit()
+        self.assertEqual(self.micro(), 4321)
+        self.temoin._touche -= saisie.BROUILLON_MAX              # abandonne depuis longtemps
+        os.utime(chemin, (1, 1))
+        self.temoin._entretien.timeout.emit()
+        self.assertIsNone(self.micro())
+        self.assertFalse(self.temoin._entretien.isActive())
+        self.touche(Qt.Key_B, "b")                               # il reprend
+        self.assertEqual(self.micro(), 4321)
+        self.touche(Qt.Key_Return)
+        self.assertFalse(self.temoin._entretien.isActive())
+        self.assertIsNone(self.micro())
+
+    def test_cla63_message_parti_sans_touche_entree(self):
+        """[CLA-63] Choix valide par son chiffre, dictee validee par le dock : aucun Entree."""
+        self.touche(Qt.Key_1, "1")
+        saisie.etat_change(self.vue, "busy", "idle")             # la session vit sa vie
+        saisie.etat_change(self.vue, "waiting", None)            # registre illisible un instant
+        self.assertTrue(saisie.brouillon_en_cours(self.vue))
+        saisie.etat_change(self.vue, "waiting", "busy")
+        self.assertFalse(saisie.brouillon_en_cours(self.vue))
+        self.assertIsNone(self.micro())
+        self.touche(Qt.Key_A, "a")
+        saisie.message_parti(self.vue)
+        self.assertFalse(saisie.brouillon_en_cours(self.vue))
+        self.assertIsNone(self.micro())
+
     def test_changement_d_onglet_rend_le_micro(self):
         self.touche(Qt.Key_A, "a")
         self.perte_du_clavier(Qt.OtherFocusReason)

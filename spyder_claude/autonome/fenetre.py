@@ -60,7 +60,8 @@ from spyder_claude import etat_instances, usage
 from spyder_claude.autonome import apercu, filtre_depots, garde_gel, historique
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import TemoinDeSaisie, clavier_libre_pour, clavier_protege, prochain_rouge
+from spyder_claude.saisie import (TemoinDeSaisie, brouillon_en_cours, clavier_libre_pour,
+                                  clavier_protege, etat_change, message_parti, prochain_rouge)
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
 from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -2417,10 +2418,16 @@ class FenetreClaude(QMainWindow):
         tant que voix.pid ou le micro ne sont pas ecrits, rien d'autre ne dit qu'il est pris."""
         if time.monotonic() - getattr(self, "_clavier_promis", -60) < self.DELAI_PROMESSE:
             return
-        vue = prochain_rouge(self._rouges, self._etats, self._vue_qui_a_le_clavier())
-        if vue is not None and clavier_libre_pour(self._identifiants.get(vue)):
+        active = self._vue_qui_a_le_clavier()
+        vue = prochain_rouge(self._rouges, self._etats, active)
+        if vue is not None and not brouillon_en_cours(active) \
+                and clavier_libre_pour(self._identifiants.get(vue)):
             self._rouges.remove(vue)
-            self.activer_session(self._identifiants.get(vue))
+            donne = self.activer_session(self._identifiants.get(vue))
+            etat_instances.tracer_dictee(
+                "dock autonome : session en attente %s -> clavier %s (pris a %s)" % (
+                    self._identifiants.get(vue), "donne" if donne else "REFUSE",
+                    self._identifiants.get(active)))
 
     def _changer_etat(self, vue, etat):
         """Un changement d'etat (registre ou OSC 11) : couleur, et bulle KDE si la session
@@ -2429,6 +2436,7 @@ class FenetreClaude(QMainWindow):
         connu d'une vue : au lancement du dock, chaque session reprise annoncerait sinon son
         etat. « Connu » = deja passe ici, meme a None (entree du registre perdue puis revenue)."""
         connu = vue in self._etats
+        etat_change(vue, self._etats.get(vue), etat)
         self._etats[vue] = etat
         self._appliquer_etat(vue, etat)
         if etat != "waiting":
@@ -2589,7 +2597,8 @@ class FenetreClaude(QMainWindow):
         if texte:
             vue.envoyer(texte)
         if valider:
-            self._differer(vue, self.PAUSE_VALIDATION_DICTEE, lambda: vue.envoyer("\r"))
+            self._differer(vue, self.PAUSE_VALIDATION_DICTEE,
+                           lambda: (vue.envoyer("\r"), message_parti(vue)))
 
 
 def dossier_de_la_ligne_de_commande(argv):

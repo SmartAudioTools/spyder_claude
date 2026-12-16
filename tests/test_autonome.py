@@ -23,6 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from qtpy.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal  # noqa: E402
+from qtpy.QtGui import QKeyEvent  # noqa: E402
 from qtpy.QtDBus import QDBusMessage  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
@@ -1828,6 +1829,52 @@ class TestSaisieGardeLeClavier(Banc):
         os.remove(os.path.join(etat_instances.dossier_etat(), "micro-a-venir"))
         self.rougir(f, a)
         self.assertEqual(self.clavier(f), [a])
+
+    def test_cla63_un_rouge_ne_coupe_pas_un_message_non_envoye(self):
+        """[CLA-63], 16/12/2026 17:47 : « j'etais en train d'ecrire au worker aurora et le worker
+        161 a vole le focus ». saisie.inst perime (45 s sans touche), message pas envoye."""
+        f, a, b = self.preparer()
+        os.remove(os.path.join(etat_instances.dossier_etat(), "inst-%d" % os.getpid()))
+        a.setFocus()
+        APP.processEvents()
+        a.widgets_du_terminal = lambda: [a]
+        saisie.TemoinDeSaisie(a, os.getpid)
+        def touche(code, texte):
+            a.temoin_de_saisie.eventFilter(
+                a, QKeyEvent(QEvent.KeyPress, code, Qt.NoModifier, texte))
+        touche(Qt.Key_B, "b")
+        etat_instances.retirer_saisie(os.getpid())           # les 45 s sont passees
+        self.assertIsNone(etat_instances.saisie_en_cours())
+        self.rougir(f, b)
+        self.assertEqual(self.clavier(f), [a])
+        touche(Qt.Key_Return, "\r")
+        saisie._derniere_souris["t"] = None
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
+    def test_cla63_une_voix_ne_coupe_pas_un_message_non_envoye(self):
+        """[CLA-63] La voix d'une autre session, plus de 45 s apres la derniere touche."""
+        f, a, b = self.preparer()
+        a.setFocus()
+        APP.processEvents()
+        a.widgets_du_terminal = lambda: [a]
+        # L'instance de a : un PID quelconque, different de celui de b (le notre).
+        temoin = saisie.TemoinDeSaisie(a, lambda: 1)
+        temoin.eventFilter(a, QKeyEvent(QEvent.KeyPress, Qt.Key_B, Qt.NoModifier, "b"))
+        os.utime(os.path.join(etat_instances.dossier_etat(), "saisie.inst"), (1, 1))
+        temoin._entretien.timeout.emit()
+        saisie._derniere_souris["t"] = None
+        self.parler_pour_b()
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+        f._changer_etat(a, "waiting")                            # il repond par un chiffre
+        f._changer_etat(a, "busy")
+        self.assertFalse(saisie.brouillon_en_cours(a))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
 
     def test_aud20_fo11_deux_rouges_retenus_servis_l_un_apres_l_autre(self):
         """[AUD-20] FO11 : rouges pendant une frappe, aucun ne recevait le clavier apres Entree."""
