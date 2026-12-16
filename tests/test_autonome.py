@@ -22,8 +22,9 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from qtpy.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal  # noqa: E402
-from qtpy.QtGui import QKeyEvent  # noqa: E402
+from qtpy.QtCore import (QEvent, QObject, QPoint, QPointF, QSettings, Qt,  # noqa: E402
+                         QTimer, Signal)
+from qtpy.QtGui import QIcon, QKeyEvent, QWheelEvent  # noqa: E402
 from qtpy.QtDBus import QDBusMessage  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import (QApplication, QPushButton, QTabBar,  # noqa: E402
@@ -1130,9 +1131,8 @@ class TestTitre(Banc):
         self.assertTrue(self.rangee(f)[2].startswith("Dépôts affichés"))   # [CLA-46]
         self.assertIn("TortoiseHg", self.rangee(f)[3])
         self.assertIn("Aperçu", self.rangee(f)[4])
-        self.assertTrue(self.rangee(f)[5].startswith(("Son :", "Silence total")))   # [CLA-21]
-        self.assertIn("dictée", self.rangee(f)[6])
-        self.assertEqual(self.rangee(f)[7:], ["Réduire", "Agrandir / restaurer", "Fermer"])
+        self.assertTrue(self.rangee(f)[5].startswith(("Son :", "Sons coupés")))   # [CLA-89]
+        self.assertEqual(self.rangee(f)[6:], ["Réduire", "Agrandir / restaurer", "Fermer"])
         mosaique = f._mosaique._boutons_de_titre
         self.assertEqual(mosaique[:2], (f._mosaique._bouton_nouveau,
                                         f._mosaique._bouton_disposition))
@@ -1188,45 +1188,47 @@ class TestTitre(Banc):
         self.temoin("parole-coupee")
         self.assertEqual(f.etat_vocal(), {"parole": "cloche", "sortie": "cloche", "dictee": True})
         f.relire_le_registre()
-        self.assertIn("bips seuls", f._boutons_vocaux["parole"][0].toolTip())
-        self.assertIn("Couper", f._boutons_vocaux["dictee"][1].toolTip())
+        self.assertIn("bips seuls", f._boutons_son[0].toolTip())
         self.temoin("sons-coupes")
         self.assertEqual(f.etat_vocal()["parole"], "muet")
         f.relire_le_registre()
-        self.assertIn("Silence total", f._boutons_vocaux["parole"][0].toolTip())
+        self.assertIn("Sons coupés", f._boutons_son[0].toolTip())
 
-    def test_le_silence_garde_la_sortie_et_le_clic_droit_la_choisit(self):
-        """[CLA-35] : en silence, la sortie reste lue (icone barree de CETTE sortie, nommee dans
-        l'infobulle) ; le clic droit ouvre le menu des sorties, qui pose la sortie par
-        `--son-mode <sortie>`."""
+    def test_cla89_une_seule_icone_telephone_ou_cloche_barree_en_silence(self):
+        """[CLA-89] : la forme dit le mode (Meta+M), le trait dit le silence (clic)."""
         f = self.fenetre()
+        demandees = []
+        f._icone = lambda nom, **_options: demandees.append(nom) or QIcon()
+
+        def icone():
+            del demandees[:]
+            f._etat_vocal = None
+            f._rafraichir_vocal()
+            self.assertEqual(len(set(demandees)), 1)
+            return demandees[0]
+
+        self.assertEqual(icone(), "mdi.bell-ring")
+        self.temoin("sons-coupes")
+        self.assertEqual(icone(), "mdi.bell-off")
         self.temoin("voix-active")
         self.temoin("voix-msbc")
-        self.temoin("sons-coupes")
-        self.assertEqual(f.etat_vocal()["parole"], "muet")
-        self.assertEqual(f.etat_vocal()["sortie"], "voix-msbc")
-        f.relire_le_registre()
-        bouton = f._boutons_vocaux["parole"][0]
-        self.assertIn("voix mSBC", bouton.toolTip())
-        self.assertIn("Clic droit", bouton.toolTip())
-        self.assertEqual(bouton.contextMenuPolicy(), Qt.CustomContextMenu)
-        f.choisir_sortie("cloche")
+        self.assertEqual(icone(), "mdi.phone-off")
+        self.assertIn("voix mSBC", f._boutons_son[0].toolTip())
+        os.remove(os.path.join(self.temporaire, "claude-windows", "sons-coupes"))
+        self.assertEqual(icone(), "mdi.phone-in-talk")
+        self.assertNotIn("Dictée coupée", f._boutons_son[0].toolTip())
+        self.temoin("dictee-coupee")
+        icone()
+        self.assertIn("Dictée coupée", f._boutons_son[0].toolTip())
+
+    def test_le_clic_du_son_appelle_claude_voix(self):
+        f = self.fenetre()
+        f._boutons_son[0].click()
         for _ in range(500):   # startDetached : attendre le script par son effet
             if self.lignes_appelees():
                 break
             time.sleep(0.01)
-        self.assertEqual(self.lignes_appelees(), ["--son-mode cloche"])
-
-    def test_les_boutons_appellent_claude_voix(self):
-        f = self.fenetre()
-        self.temoin("voix-active")
-        f._boutons_vocaux["dictee"][0].click()
-        f.basculer_vocal("parole")
-        for _ in range(500):   # startDetached : attendre le script par son effet
-            if len(self.lignes_appelees()) == 2:
-                break
-            time.sleep(0.01)
-        self.assertEqual(sorted(self.lignes_appelees()), ["--dictee off", "--son-mode bascule"])
+        self.assertEqual(self.lignes_appelees(), ["--son-mode bascule"])
 
     def lignes_appelees(self):
         try:
