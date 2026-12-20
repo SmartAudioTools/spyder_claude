@@ -1247,6 +1247,8 @@ class FenetreClaude(QMainWindow):
         son = QToolButton(parent)
         son.setAutoRaise(True)
         son.clicked.connect(lambda *_ignore: self.basculer_le_son())
+        son.setContextMenuPolicy(Qt.CustomContextMenu)
+        son.customContextMenuRequested.connect(lambda *_ignore: self.changer_la_forme())
         self._boutons_son.append(son)
         return [revue, page], [son], de_fenetre
 
@@ -1401,6 +1403,12 @@ class FenetreClaude(QMainWindow):
         le micro, et tous les autres lecteurs du registre passent deja par lui."""
         QProcess.startDetached(self._script_voix, ["--son-mode", "bascule"])
 
+    def changer_la_forme(self):
+        """Le clic droit ([CLA-89], le professeur, 20/12/2026 13:25 : « un clic droit passe de
+        cloche a telephone ») : cloche <-> telephone, barre ou non garde ; seul chemin vers la
+        cloche depuis que Meta+M ouvre et ferme le telephone (accord du professeur, meme jour)."""
+        QProcess.startDetached(self._script_voix, ["--son-mode", "forme"])
+
     def _rafraichir_vocal(self):
         etat = self.etat_vocal()
         if etat == self._etat_vocal:
@@ -1414,7 +1422,8 @@ class FenetreClaude(QMainWindow):
             infobulle = "Son : " + phrase + ".\nClic : tout couper."
         if etat["sortie"] != "cloche" and not etat["dictee"]:
             infobulle += "\nDictée coupée à part : couper puis rétablir la rallume."
-        infobulle += "\nMeta+M : téléphone (voix et micro) ou cloche (bips)."
+        infobulle += ("\nClic droit : cloche (bips) ou téléphone (voix et micro)."
+                      "\nMeta+M : ouvre le téléphone, ou le ferme s'il est ouvert.")
         for bouton in self._boutons_son:
             bouton.setIcon(self._icone(barree if muet else icone))
             bouton.setToolTip(infobulle)

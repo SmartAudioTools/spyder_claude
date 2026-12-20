@@ -1294,6 +1294,20 @@ class TestTitre(Banc):
             time.sleep(0.01)
         self.assertEqual(self.lignes_appelees(), ["--son-mode bascule"])
 
+    def test_cla89_le_clic_droit_du_son_change_la_forme(self):
+        """[CLA-89], 20/12/2026 : le clic droit passe de cloche a telephone (et retour)."""
+        f = self.fenetre()
+        bouton = f._boutons_son[0]
+        bouton.customContextMenuRequested.emit(bouton.rect().center())
+        for _ in range(500):   # startDetached : attendre le script par son effet
+            if self.lignes_appelees():
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.lignes_appelees(), ["--son-mode forme"])
+        f._etat_vocal = None
+        f._rafraichir_vocal()
+        self.assertIn("Clic droit", bouton.toolTip())
+
     def lignes_appelees(self):
         try:
             with open(self.appels) as fichier:
