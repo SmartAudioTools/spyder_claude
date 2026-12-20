@@ -11,9 +11,12 @@ Lancement :
 """
 
 import os
+import pty
 import shutil
 import sys
 import tempfile
+import termios
+import time
 import unittest
 from unittest import mock
 
@@ -22,6 +25,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from qtpy.QtCore import QEvent, Qt  # noqa: E402
 from qtpy.QtGui import QFocusEvent, QKeyEvent  # noqa: E402
+from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -211,6 +215,124 @@ class TestTemoinDeSaisie(unittest.TestCase):
         etat_instances.poser_saisie(9999, self.registre)
         self.touche(Qt.Key_Return)
         self.assertEqual(self.micro(), 9999)
+
+
+class TestVueSansSession(unittest.TestCase):
+    """[CLA-102] RF-N1 : console du « + » ou onglet dont claude est sorti (aucune instance).
+    Sans temoin, la session qui parlait prenait le clavier pendant un mot de passe sudo."""
+
+    def setUp(self):
+        self.temporaire = tempfile.mkdtemp()
+        self.registre = os.path.join(self.temporaire, "claude-windows")
+        os.makedirs(self.registre)
+        self.vue = FausseVue()
+        self.shell = 0
+        self.vue.pid_shell = lambda: self.shell
+        self.temoin = TemoinDeSaisie(self.vue, lambda: None, dossier=self.registre)
+        focus = mock.patch.object(saisie.QApplication, "focusWidget",
+                                  return_value=self.vue.terminal)
+        focus.start()
+        self.addCleanup(focus.stop)
+        actif = mock.patch.object(type(self.vue), "isActiveWindow", return_value=True)
+        actif.start()
+        self.addCleanup(actif.stop)
+
+    def tearDown(self):
+        self.vue.deleteLater()
+        APP.processEvents()
+        shutil.rmtree(self.temporaire, ignore_errors=True)
+
+    def touche(self, touche, texte=""):
+        APP.sendEvent(self.vue.terminal, QKeyEvent(QEvent.KeyPress, touche, Qt.NoModifier, texte))
+
+    def micro(self):
+        return etat_instances.saisie_en_cours(self.registre)
+
+    def programme(self, code):
+        """Lance `code` (python) sur un pty neuf ; sert de « shell » de la vue."""
+        pid, maitre = pty.fork()
+        if pid == 0:
+            os.execv(sys.executable, [sys.executable, "-c", code])
+        self.addCleanup(lambda: (os.kill(pid, 9), os.waitpid(pid, 0), os.close(maitre)))
+        self.shell = pid
+        return pid, maitre
+
+    def attendre_l_echo_coupe(self, maitre):
+        """Le programme a pris son reglage de pty (lu sur le maitre, sans le code teste)."""
+        self.attendre(lambda: not termios.tcgetattr(maitre)[3] & termios.ECHO)
+
+    def attendre(self, condition):
+        fin = time.monotonic() + 5
+        while not condition() and time.monotonic() < fin:
+            time.sleep(0.05)
+        self.assertTrue(condition())
+
+    def test_frappe_dans_la_console_pose_le_pid_du_shell(self):
+        self.shell = 777
+        self.touche(Qt.Key_L, "l")
+        self.assertEqual(self.micro(), 777)
+
+    def test_entree_ne_clot_pas_la_saisie(self):
+        """sudo : le mot de passe se tape APRES Entree."""
+        self.shell = 777
+        self.touche(Qt.Key_S, "s")
+        self.touche(Qt.Key_Return)
+        self.assertEqual(self.micro(), 777)
+        self.touche(Qt.Key_Escape)
+        self.assertIsNone(self.micro())
+
+    def test_entree_seule_ouvre_la_saisie(self):
+        """Commande rappelee de l'historique (fleche haut, aucun caractere) puis Entree."""
+        self.shell = 777
+        self.touche(Qt.Key_Return)
+        self.assertEqual(self.micro(), 777)
+
+    def test_tout_se_clot_apres_brouillon_max(self):
+        self.shell = 777
+        self.touche(Qt.Key_S, "s")
+        self.touche(Qt.Key_Return)
+        self.temoin._touche -= saisie.BROUILLON_MAX
+        self.temoin._entretien.timeout.emit()
+        self.assertIsNone(self.micro())
+        self.assertFalse(saisie.brouillon_en_cours(self.vue))   # les rouges n'attendent pas
+
+    def test_invite_tenue_au_dela_de_brouillon_max(self):
+        self.shell = 777
+        self.touche(Qt.Key_Return)
+        self.temoin._etat["invite"] = True       # la veille tient une invite sans echo
+        self.temoin._touche -= saisie.BROUILLON_MAX
+        self.temoin._entretien.timeout.emit()
+        self.assertEqual(self.micro(), 777)
+        self.assertFalse(saisie.brouillon_en_cours(self.vue))
+
+    def test_survol_d_une_console_ne_pose_pas_la_souris(self):
+        self.shell = 777
+        self.temoin._poser_souris()
+        self.assertFalse(os.path.exists(os.path.join(self.registre, etat_instances.FICHIER_SOURIS)))
+
+    def test_sudo_apres_trois_minutes_sans_touche(self):
+        """Un script lance il y a trois minutes appelle sudo : aucune touche, l'invite tient."""
+        pid, maitre = self.programme("import getpass; getpass.getpass()")
+        APP.sendEvent(self.vue.terminal, QFocusEvent(QEvent.FocusIn, Qt.OtherFocusReason))
+        self.attendre_l_echo_coupe(maitre)
+        QTest.qWait(1500)
+        self.assertEqual(self.micro(), pid)
+        with mock.patch.object(type(self.vue), "isActiveWindow", return_value=False):
+            QTest.qWait(1500)                      # le professeur travaille ailleurs
+        self.assertIsNone(self.micro())
+
+    def test_mode_brut_n_est_pas_une_invite(self):
+        """ssh, vim, less : echo coupe aussi, mais sans mode ligne."""
+        pid, maitre = self.programme("import time, tty; tty.setraw(0); time.sleep(30)")
+        self.attendre_l_echo_coupe(maitre)
+        self.assertFalse(saisie.invite_sans_echo(pid))
+        APP.sendEvent(self.vue.terminal, QFocusEvent(QEvent.FocusIn, Qt.OtherFocusReason))
+        QTest.qWait(1500)
+        self.assertIsNone(self.micro())
+
+    def test_shell_mort_n_est_pas_une_invite(self):
+        self.assertFalse(saisie.invite_sans_echo(0))
+        self.assertFalse(saisie.invite_sans_echo(2 ** 22 + 1))
 
 
 if __name__ == "__main__":

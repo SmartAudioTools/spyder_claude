@@ -24,6 +24,7 @@ Entree, garde le micro jusqu'a BROUILLON_MAX apres la derniere touche, et les se
 """
 
 import os
+import termios
 import time
 
 from qtpy.QtCore import QEvent, QObject, Qt, QTimer
@@ -53,6 +54,9 @@ BROUILLON_MAX = 60
 #: Rafraichissement de saisie.inst pendant une pause, bien sous etat_instances.SAISIE_MAX (45 s) :
 #: un dock tue en pleine saisie ne fait donc taire les voix que 45 s.
 BROUILLON_ENTRETIEN = 10
+#: [CLA-102] Lecture de l'etat du pty d'une vue sans session qui a le clavier : une invite de mot de
+#: passe apparue sans touche (sudo appele par un script au bout de trois minutes) tient le temoin.
+VEILLE_INVITE = 0.5
 _SOURIS = (QEvent.MouseMove, QEvent.HoverMove, QEvent.Wheel)
 _derniere_souris = {"t": None}
 
@@ -73,6 +77,27 @@ def clavier_libre_pour(identifiant=None):
     """L'onglet peut prendre le clavier sans geste du professeur : ni saisie ni souris en cours,
     ni echange vocal d'une autre session ([AUD-20] FO2, FO4, FO8)."""
     return not clavier_protege() and not etat_instances.echange_d_un_autre(vers=identifiant)
+
+
+def invite_sans_echo(pid_shell):
+    """[CLA-102] Le pty du shell `pid_shell` attend un mot de passe : echo coupe ET mode ligne tenu
+    (sudo, getpass, read -s). L'invite du shell (readline) et les programmes en mode brut (ssh, vim,
+    less) coupent l'echo aussi, mais quittent le mode ligne : mesure du 20/12/2026 (W228, sonde pty).
+    Ce qu'elle attrape a tort : un `read -s` ou un sudo laisse en attente. Ne voit pas un mot de
+    passe demande dans une session ssh (le pty local est alors en mode brut)."""
+    if not pid_shell:
+        return False
+    try:
+        fd = os.open("/proc/%d/fd/0" % pid_shell, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        lflag = termios.tcgetattr(fd)[3]
+    except termios.error:
+        return False
+    finally:
+        os.close(fd)
+    return not lflag & termios.ECHO and bool(lflag & termios.ICANON)
 
 
 def brouillon_en_cours(vue):
@@ -138,7 +163,15 @@ class TemoinDeSaisie(QObject):
     """Pose `saisie.inst` pour la session de `vue` tant que le professeur y ecrit.
 
     `pid_de_la_session` : appelable sans argument, rend le PID de l'instance Claude de
-    cet onglet (etat_instances.pid_de_l_onglet), ou None (shell nu : pas de temoin).
+    cet onglet (etat_instances.pid_de_l_onglet), ou None : console du « + », onglet dont
+    claude est sorti. Le temoin porte alors le PID du shell de la vue ([CLA-102] RF-N1 : sans
+    lui, la session qui parlait prenait le clavier pendant la frappe d'un mot de passe sudo ;
+    claude-voix.sh tient tout PID de saisie.inst pour occupant). Dans une telle vue, Entree ne
+    clot pas la saisie : le mot de passe se tape APRES elle ; le temoin vit jusqu'a
+    BROUILLON_MAX apres la derniere touche, puis tout se clot (voir _entretenir). Et tant que
+    la vue a le clavier, une invite de mot de passe SANS frappe recente (sudo d'un script lance
+    il y a trois minutes) tient aussi le temoin : `invite_sans_echo`, relue toutes les
+    VEILLE_INVITE s, jusqu'a la fin de l'invite ou la perte du clavier par la vue.
     `dossier` : le registre (tests) ; defaut, etat_instances.dossier_etat().
     """
 
@@ -156,6 +189,9 @@ class TemoinDeSaisie(QObject):
         self._entretien = QTimer(self)
         self._entretien.setInterval(BROUILLON_ENTRETIEN * 1000)
         self._entretien.timeout.connect(self._entretenir)
+        self._veille = QTimer(self)
+        self._veille.setInterval(int(VEILLE_INVITE * 1000))
+        self._veille.timeout.connect(self._veiller)
         vue.temoin_de_saisie = self
         etat, dossier_ = self._etat, dossier
         vue.destroyed.connect(
@@ -169,12 +205,24 @@ class TemoinDeSaisie(QObject):
     def en_saisie(self):
         return self._etat["pid"] is not None
 
+    def _pid(self):
+        """Le PID de l'instance Claude de l'onglet, a defaut celui de son shell, ou None."""
+        pid = self._pid_de_la_session()
+        if pid is None:
+            pid_shell = getattr(self._vue, "pid_shell", None)
+            pid = (pid_shell() if pid_shell is not None else 0) or None
+        return pid
+
+    def _sans_session(self):
+        """La vue n'a pas d'instance Claude : un shell, ou ce qu'on y lance ([CLA-102])."""
+        return self._pid_de_la_session() is None
+
     def _poser(self):
         # Le PID est relu au plus une fois par seconde : claude relance dans le meme
         # onglet sans Entree ne doit pas laisser un temoin au nom d'une instance morte.
         pid = self._etat["pid"]
         if pid is None or time.monotonic() - self._etat["relu"] >= 1.0:
-            nouveau = self._pid_de_la_session()
+            nouveau = self._pid()
             self._etat["relu"] = time.monotonic()
             if nouveau != pid and pid is not None:
                 etat_instances.retirer_saisie(pid, self._dossier)
@@ -185,9 +233,15 @@ class TemoinDeSaisie(QObject):
 
     def _entretenir(self):
         """Le message n'est pas parti : saisie.inst reste frais, jusqu'a BROUILLON_MAX.
-        Retire ensuite, sans attendre ses 45 s de peremption ; le brouillon, lui, reste ouvert."""
+        Retire ensuite, sans attendre ses 45 s de peremption ; le brouillon, lui, reste ouvert,
+        sauf dans une vue sans session, ou Entree ne le clot pas : les rouges y attendraient sans
+        fin derriere une console laissee au premier plan ([CLA-102])."""
         if time.monotonic() - self._touche < BROUILLON_MAX - 1:   # 1 s : jeu du minuteur
             self._poser()
+        elif self._sans_session():
+            self.clore()
+            if self._etat.get("invite"):
+                self._poser()        # l'invite tient le temoin : pas de trou jusqu'a la veille
         else:
             self._entretien.stop()
             self._retirer()
@@ -199,7 +253,7 @@ class TemoinDeSaisie(QObject):
         if maintenant - self._etat.get("souris", 0.0) < 1.0:
             return
         self._etat["souris"] = maintenant
-        pid = self._pid_de_la_session()
+        pid = self._pid_de_la_session()   # survoler une console ne retient pas les voix
         if pid is not None:
             etat_instances.poser_saisie(pid, self._dossier,
                                         fichier_temoin=etat_instances.FICHIER_SOURIS)
@@ -209,6 +263,25 @@ class TemoinDeSaisie(QObject):
                     fichier.write(f"{int(SOURIS_MAX)}\n")
             except OSError:
                 pass   # la voix garde alors ses 10 s : plus lente, jamais sans le focus
+
+    def _veiller(self):
+        """[CLA-102] Vue sans session au clavier : l'invite de mot de passe tient le temoin.
+        Fenetre du dock inactive : ses touches ne vont plus a la console, la retenue cesse (un sudo
+        oublie ne fait pas taire les voix pendant que le professeur travaille ailleurs) ; elle
+        reprend au retour (FocusIn)."""
+        if (self._a_le_clavier() and self._vue.window().isActiveWindow()
+                and self._sans_session()):
+            pid_shell = getattr(self._vue, "pid_shell", lambda: 0)()
+            if invite_sans_echo(pid_shell):
+                self._etat["invite"] = True
+                self._poser()
+                return
+        else:
+            self._veille.stop()
+        if self._etat.get("invite"):
+            self._etat["invite"] = False
+            if not self._entretien.isActive():     # aucune frappe recente ne le tient
+                self._retirer()
 
     def clore(self):
         self.brouillon = False
@@ -244,15 +317,21 @@ class TemoinDeSaisie(QObject):
             self._poser_souris()
         elif genre == QEvent.KeyPress:
             touche, mods = evenement.key(), evenement.modifiers()
-            if touche_close_la_saisie(touche, mods):
+            # [CLA-102] Vue sans session : Entree lance une commande (sudo, ssh) dont la suite se
+            # tape encore ici ; elle ouvre ou prolonge la saisie au lieu de la clore.
+            entree_shell = touche in _TOUCHES_ENTREE and self._sans_session()
+            if touche_close_la_saisie(touche, mods) and not entree_shell:
                 self.clore()
-            elif self.brouillon or touche_ouvre_la_saisie(touche, mods, evenement.text()):
+            elif (self.brouillon or entree_shell
+                  or touche_ouvre_la_saisie(touche, mods, evenement.text())):
                 self.brouillon = True
                 self._touche = time.monotonic()
                 self._entretien.start()
                 # [AUD-20] FO14 : saisie ouverte, toute touche la prolonge (retour arriere,
                 # fleches, Maj+Entree), pas seulement les caracteres.
                 self._poser()
+        elif genre == QEvent.FocusIn and self._sans_session():
+            self._veille.start()
         elif (genre == QEvent.FocusOut and self.brouillon
               and evenement.reason() not in _RAISONS_SANS_FIN):
             # Differe : pendant FocusOut, le nouveau detenteur n'est pas encore sur.
