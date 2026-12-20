@@ -22,7 +22,7 @@ import json
 import os
 
 from qtpy.QtCore import QEvent, Qt, Signal
-from qtpy.QtGui import QStandardItem, QStandardItemModel
+from qtpy.QtGui import QPainter, QStandardItem, QStandardItemModel
 from qtpy.QtWidgets import QComboBox
 
 CLE_MASQUES = "depots_masques"
@@ -95,8 +95,10 @@ def filtrer(dossiers, masques):
 
 
 class ComboDepots(QComboBox):
-    """La combobox du coin : une ligne de titre (« 3/5 » depots affiches, ou le jeu en vigueur), les
-    jeux, les depots a cocher, puis « Enregistrer … ». Cocher ou decocher garde la liste
+    """Le bouton en oeil du coin ([CLA-88], le professeur, 16/12/2026 : « juste une icone avec un
+    oeil qui ouvre le menu ») ; toujours une QComboBox, dont seul le dessin change : le menu et
+    ses gestes restent ceux de [CLA-46]. La liste : une ligne de titre (« 3/5 » depots affiches,
+    ou le jeu en vigueur), les jeux, les depots a cocher, puis « Enregistrer … ». Cocher ou decocher garde la liste
     ouverte (plusieurs cases d'un coup) ; un jeu ou un enregistrement la ferme.
 
     Le dock fournit `connus()` (tous les depots a proposer) et lit/ecrit le filtre par les
@@ -111,14 +113,16 @@ class ComboDepots(QComboBox):
     ROLE_ACTION = Qt.UserRole + 2
     ROLE_COCHE = Qt.UserRole + 3     # [CLA-68] bool ; jamais Qt.CheckStateRole (cf. COCHE)
 
-    def __init__(self, connus, masques, jeux, parent=None):
+    def __init__(self, connus, masques, jeux, parent=None, icone=None):
         super().__init__(parent)
+        self._icone = icone            # QIcon ; None : la combobox ordinaire
         self._connus = connus          # callable -> liste de dossiers
         self._masques = masques        # callable -> ensemble
         self._jeux = jeux              # callable -> {nom: coches}
         self.setModel(QStandardItemModel(self))
         self.setToolTip("Dépôts affichés : cocher ce que ce dock montre "
                         "(sessions, conversations passées, « + »)")
+        self.setAttribute(Qt.WA_Hover)
         # Etroite dans le coin (le dock fixe sa taille) ; la liste, elle, s'elargit.
         self.view().setMinimumWidth(320)
         self.view().viewport().installEventFilter(self)
@@ -205,7 +209,29 @@ class ComboDepots(QComboBox):
                 if modele.item(i) is not None and modele.item(i).data(self.ROLE_DEPOT)
                 and not self._est_coche(modele.item(i))}
 
+    # -------------------------------------------------------------- dessin
+
+    def paintEvent(self, evenement):
+        """L'oeil seul, sans cadre ni fleche ; un voile au survol, comme ses voisins."""
+        if self._icone is None:
+            super().paintEvent(evenement)
+            return
+        peintre = QPainter(self)
+        if self.underMouse():
+            voile = self.palette().windowText().color()
+            voile.setAlpha(40)
+            peintre.fillRect(self.rect(), voile)
+        cadre = self.iconSize()
+        zone = self.rect()
+        zone.setSize(cadre)
+        zone.moveCenter(self.rect().center())
+        self._icone.paint(peintre, zone)
+
     # -------------------------------------------------------------- gestes
+
+    def wheelEvent(self, evenement):
+        """Une QComboBox fermee change de ligne a la molette, donc cocherait un depot."""
+        evenement.ignore()
 
     def showPopup(self):
         self.reconstruire()

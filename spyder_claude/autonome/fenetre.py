@@ -534,8 +534,7 @@ class FenetreClaude(QMainWindow):
         # boutons de fenetre (11/10/2026 : « les boutons sont 2x trop grands en vue onglets »).
         for i in range(rangee.count()):
             widget = rangee.itemAt(i).widget()
-            if not isinstance(widget, filtre_depots.ComboDepots):   # [CLA-46] la sienne
-                widget.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
+            widget.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
         # [CLA-68] L'en-tete ne depend pas du nombre d'onglets visibles (cf. BarreOnglets).
         barre.hauteur_plancher = rangee.sizeHint().height()
         self._onglets.setCornerWidget(coin, Qt.TopRightCorner)
@@ -561,8 +560,7 @@ class FenetreClaude(QMainWindow):
         # (11/10/2026 : « tout aligner en haut, et enlever la marge au dessus des titres »).
         self._mosaique.hauteur_bandeau = 0
         for bouton in self._mosaique._boutons_de_titre:
-            if bouton is not combo:
-                bouton.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
+            bouton.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
         self._mosaique.poser_icone_disposition(self._icone("mdi.tab", hflip=True))
         self._mosaique.poser_icone_nouveau(self._icone("mdi.plus"))
         self._mosaique.poser_icone_fermer(self._icone("mdi.close"))
@@ -758,10 +756,14 @@ class FenetreClaude(QMainWindow):
     def _fabriquer_combo_depots(self, parent):
         combo = filtre_depots.ComboDepots(
             lambda: self.dossiers_proposes(tous=True), lambda: self._masques,
-            lambda: filtre_depots.lire_jeux(self._reglages), parent)
-        # Deux boutons de large (« 3/5 » et la fleche) : plus large, il ecrase les onglets
-        # d'un dock etroit et la croix du dernier sort de son onglet (TestRendu, 500 px).
-        combo.setFixedSize(2 * self.COTE_BOUTON, self.COTE_BOUTON)
+            lambda: filtre_depots.lire_jeux(self._reglages), parent,
+            icone=self._icone("mdi.eye-outline"))  # [CLA-88] contour et pupille seuls
+        # La feuille de Spyder impose la hauteur des QComboBox (28 px) par-dessus
+        # setFixedSize : l'oeil tombait 2 px sous ses voisins.
+        combo.setStyleSheet("QComboBox { border: 0px; padding: 0px; margin: 0px;"
+                            " min-height: %dpx; max-height: %dpx; }"
+                            % (self.COTE_BOUTON, self.COTE_BOUTON))
+        combo.setFixedSize(self.COTE_BOUTON, self.COTE_BOUTON)
         combo.sig_masques.connect(self.poser_masques)
         combo.sig_enregistrer.connect(
             lambda nom, coches: filtre_depots.enregistrer_jeu(self._reglages, nom, coches))
@@ -1917,8 +1919,13 @@ class FenetreClaude(QMainWindow):
         self._memoriser_les_sessions()
 
     def _reordonner(self, vues):
-        """`Mosaique.sig_ordre_demande` : une cellule tiree sur une autre."""
-        self._vues = [vue for vue in vues if vue in self._vues]
+        """`Mosaique.sig_ordre_demande` : une cellule tiree sur une autre. `vues` n'a que les
+        cellules AFFICHEES : une session masquee garde sa place dans `_vues`. [CLA-87] Elle en
+        sortait : elle tournait encore, mais plus aucune case ne la montrait, et elle n'etait
+        plus memorisee pour la reprise (15/12/2026, 27 sessions devenues 6)."""
+        ordre = [vue for vue in vues if vue in self._vues]
+        suite = iter(ordre)
+        self._vues = [next(suite) if vue in ordre else vue for vue in self._vues]
         self._mosaique.disposer(self._elements())
         self._rafraichir_letat_affiche()
         self._memoriser_les_sessions()

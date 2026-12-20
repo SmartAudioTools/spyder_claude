@@ -1202,10 +1202,10 @@ class TestTitre(Banc):
                                         f._mosaique._bouton_disposition))
         self.assertEqual([b.toolTip() for b in mosaique[2:]], self.rangee(f)[2:])
         # Tous de la meme taille, et pas de bandeau au-dessus des onglets de cellule.
-        # [CLA-46] sauf la combobox des depots : meme hauteur, sa largeur.
+        # [CLA-88] la combobox des depots comprise : un oeil de meme taille.
         self.assertEqual({(b.width(), b.height()) for b in mosaique if b is not mosaique[2]},
                          {(24, 24)})
-        self.assertEqual((mosaique[2].width(), mosaique[2].height()), (48, 24))
+        self.assertEqual((mosaique[2].width(), mosaique[2].height()), (24, 24))
         coin = f._onglets.cornerWidget().layout()
         self.assertEqual({(coin.itemAt(i).widget().width(), coin.itemAt(i).widget().height()) for i in range(coin.count()) if i != 2},
                          {(24, 24)})
@@ -2299,6 +2299,51 @@ class TestFiltreDesDepots(Banc):
             self.assertEqual(combo.currentText(), "2/3")
         f._combos_depots[1].sig_enregistrer.emit("perso", [self.perso])
         self.assertEqual(filtre_depots.lire_jeux(f._reglages), {"perso": [self.perso]})
+
+    def test_deplacer_une_cellule_n_oublie_pas_les_sessions_masquees(self):
+        """[CLA-87] La mosaique n'annonce que les cellules affichees : les masquees sortaient
+        de `_vues`, donc de toute case et de la reprise."""
+        f = self.fenetre_a_trois()
+        a, masquee, b = self.vues
+        f.poser_masques({self.perso})
+        f.basculer_mosaique(True)
+        f._mosaique.sig_ordre_demande.emit([b, a])
+        self.assertEqual(f.sessions(), [b, masquee, a])
+        f.poser_masques(set())                                   # la case recochee
+        self.assertEqual(f._vues_affichees(), [b, masquee, a])
+        f.basculer_mosaique(False)
+        self.assertEqual(self.visibles(f), [b, masquee, a])
+
+    def test_le_filtre_est_un_bouton_en_oeil(self):
+        """[CLA-88] Une icone de la taille de ses voisines ; un clic ouvre le menu, la molette
+        ne change rien."""
+        feuille = APP.styleSheet()
+        self.addCleanup(APP.setStyleSheet, feuille)
+        APP.setStyleSheet("QComboBox { min-height: 28px; }")     # comme celle de Spyder
+        f = self.fenetre_a_trois()
+        f.resize(900, 600)
+        f.show()
+        APP.processEvents()
+        for rang, combo in enumerate(f._combos_depots):          # onglets, puis mosaique
+            f.basculer_mosaique(bool(rang))
+            APP.processEvents()
+            self.assertTrue(combo.isVisible())
+            self.assertEqual((combo.width(), combo.height()), (f.COTE_BOUTON, f.COTE_BOUTON))
+            self.assertFalse(combo._icone.isNull())
+        f.basculer_mosaique(False)
+        APP.processEvents()
+        combo = f._combos_depots[0]
+        centre = QPointF(combo.rect().center())
+        APP.sendEvent(combo, QWheelEvent(
+            centre, QPointF(combo.mapToGlobal(combo.rect().center())), QPoint(), QPoint(0, -120),
+            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        self.assertEqual(combo.currentIndex(), 0)
+        self.assertEqual(f._masques, set())
+        QTest.mouseClick(combo, Qt.LeftButton)
+        APP.processEvents()
+        self.assertTrue(combo.view().isVisible())
+        self.assertGreaterEqual(combo.view().width(), 320)
+        combo.hidePopup()
 
     def test_mosaique_jamais_vide(self):
         """Relecteur W129 : mosaique sans cellule = plus de « + » ni de combo."""
