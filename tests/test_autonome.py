@@ -905,6 +905,70 @@ class TestRendu(Banc):
         self.assertEqual(f._mosaique._racine.styleSheet(), "")
 
 
+class TestKonsole(Banc):
+    """[CLA-100] Le « + » ouvre aussi un shell nu (le professeur, 20/12/2026 : « une konsole
+    sans session claude [...] pour taper les commandes lavande »). Tout ce qui parcourt les
+    onglets doit le tolerer sans session_id."""
+
+    def _avec_une_konsole(self, mosaique=False):
+        f = self.fenetre(commande="claude -r")
+        depot = os.path.join(self.temporaire, "SmartOS")
+        os.makedirs(depot)
+        f.demarrer()                                 # reprise passee : memorisation active
+        claude = f.ouvrir_session(depot)
+        if mosaique:
+            f.basculer_mosaique(True)
+        menu = f.menu_des_dossiers()
+        libelles = [a.text() for a in menu.actions() if not a.isSeparator()]
+        self.assertEqual(libelles[-3:], ["Konsole (sans Claude)", "Conversations passées…",
+                                         "Autre dossier…"])    # les entrees d'avant restent
+        [a for a in menu.actions() if a.text() == "Konsole (sans Claude)"][0].trigger()
+        konsole = f.sessions()[-1]
+        self.assertIsNot(konsole, claude)
+        return f, depot, claude, konsole
+
+    def test_le_plus_ouvre_un_shell_nu_dans_le_dossier_courant(self):
+        f, depot, claude, konsole = self._avec_une_konsole()
+        self.assertEqual(konsole.demarrages[0][1], depot)
+        self.assertEqual(konsole.envois, [])                 # rien tape : pas de claude
+        self.assertIsNone(konsole.demarrages[0][2])          # ni SPYDER_CLAUDE_PANE ni fenetre
+        self.assertNotIn(konsole, f._bandeaux)
+        self.assertEqual(f._onglets.tabText(f._onglets.count() - 1), "Konsole : SmartOS")
+        konsole.sig_titre.emit("smartaudiotools@machine:~")  # le shell ne retitre pas
+        self.assertEqual(f._onglets.tabText(f._onglets.count() - 1), "Konsole : SmartOS")
+
+    def test_en_mosaique_elle_prend_une_cellule(self):
+        f, depot, claude, konsole = self._avec_une_konsole(mosaique=True)
+        self.assertEqual([v for v, _ in f._elements()][-2:], [claude, konsole])
+        self.assertEqual(konsole.envois, [])
+
+    def test_registre_fermeture_et_relance_la_tolerent_et_l_oublient(self):
+        f, depot, claude, konsole = self._avec_une_konsole()
+        self.statusline(os.getpid(), f.identifiant_de(claude), "abc-123", depot)
+        f.relire_le_registre()                       # etats, sujets, vitesses, memorisation
+        konsole.sig_sortie.emit()
+        f.relire_le_registre()
+        self.assertEqual(json.loads(f._reglages.value("sessions_ouvertes")),
+                         [["abc-123", depot]])
+        self.assertIn("la Konsole", f.question_de_fermeture())
+        self.assertIn("les 2 sessions ouvertes et la Konsole", f.question_de_fermeture())
+        f.close()
+        self.assertEqual(konsole.arrets, [True])
+        os.remove(os.path.join(self.temporaire, "claude-windows", "usage-%d" % os.getpid()))
+        g = self.fenetre()
+        g.demarrer()
+        self.assertEqual([v.envois for v in g.sessions()], [["clear; cat -r abc-123\n"]])
+
+    def test_exit_ferme_son_onglet_sans_la_marquer_fermee(self):
+        f, depot, claude, konsole = self._avec_une_konsole()
+        konsole.terminer()
+        self.assertEqual(f.sessions()[-1], claude)
+        self.assertEqual(f._onglets.count(), len(f.sessions()))
+        self.assertNotIn(konsole, f.sessions())
+        self.assertEqual(f._sessions_fermees(), [])
+        self.assertNotIn(konsole, f._konsoles)
+
+
 class TestMenuDeDolphin(Banc):
     """Les quatre entrees du menu de Dolphin (06/11/2026), recues par `ecouter` : « Reprendre
     une session », « Nouvelle session Opus », « Nouveau superviseur Fable », « Reprendre

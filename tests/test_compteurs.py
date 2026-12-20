@@ -123,6 +123,24 @@ class TestBandeauUsage(unittest.TestCase):
         })
         bande.grab()
 
+    def test_sans_cadre_le_bord_est_la_piste_et_la_taille_ne_change_pas(self):
+        """[CLA-101] : la jauge du dock n'a plus de contour. Au milieu du bord haut (ni
+        texte, centre verticalement, ni graduation, au quart bas), le pixel est la couleur
+        du cadre avec contour, celle de la piste sans ; la hauteur reste HAUTEUR."""
+        rangees = {}
+        for cadre in (True, False):
+            bande = compteurs.BandeauUsage(cadre=cadre)
+            bande.resize(200, compteurs.BandeauUsage.HAUTEUR)
+            bande.poser_fenetres({"cinq_heures": None, "sept_jours": None})
+            self.assertEqual(bande.sizeHint().height(), compteurs.BandeauUsage.HAUTEUR)
+            image = bande.grab().toImage()
+            rangees[cadre] = (QColor(image.pixel(100, 0)).rgb(), bande._couleur_piste().rgb(),
+                              bande._couleur_cadre().rgb())
+        avec, sans = rangees[True], rangees[False]
+        self.assertNotEqual(avec[1], avec[2], "piste et cadre de meme couleur : test aveugle")
+        self.assertEqual(avec[0], avec[2])
+        self.assertEqual(sans[0], sans[1])
+
     def test_un_rayon_en_chaine_ne_fait_pas_tomber_le_peintre(self):
         """Le vrai scenario : SpyderPalette.SIZE_BORDER_RADIUS vaut '4px', une chaine, pas
         un nombre. On le simule en substituant _rayon_cadre_defaut - c'est exactement ce

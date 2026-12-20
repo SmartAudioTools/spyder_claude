@@ -431,6 +431,7 @@ class FenetreClaude(QMainWindow):
         self._titres = {}
         self._sujets = {}
         self._identifiants = {}
+        self._konsoles = set()      # [CLA-100] vues ouvertes en shell nu, sans claude
         self._identifiants_fermes = set()
         self._etats = {}
         self._etats_osc = {}
@@ -574,7 +575,7 @@ class FenetreClaude(QMainWindow):
         self._mosaique.poser_pleine_echelle(self.vitesse_maximale())
         disposition.addWidget(self._mosaique)
 
-        self._bandeau = BandeauUsage(centre)
+        self._bandeau = BandeauUsage(centre, cadre=False)  # [CLA-101] sans contour
         disposition.addWidget(self._bandeau)
         self.setCentralWidget(centre)
 
@@ -664,13 +665,17 @@ class FenetreClaude(QMainWindow):
     # ------------------------------------------------------------------ sessions
 
     def ouvrir_session(self, dossier=None, conversation=None, nouvelle=False, options="",
-                       nom=None, geste=True):
+                       nom=None, geste=True, shell=False):
         """main_widget.ouvrir_terminal. `conversation` reprend ce session_id par `-r`,
         `options` apres lui (le premier message d'une reprise : cf. `demande_de_session`) ;
         `nouvelle` lance `claude` sans selecteur (« Nouveau Claude » de Dolphin), avec
         `options` en plus (modele, nom, premier message : cf. `demande_de_session`) ;
         `nom` ne fait que titrer l'onglet. `geste=False` : ouverte par une autre session, elle
-        ne prend ni l'ecran ni le clavier si le professeur s'en sert ([AUD-20] FO8)."""
+        ne prend ni l'ecran ni le clavier si le professeur s'en sert ([AUD-20] FO8).
+        [CLA-100] `shell=True` : le shell de la vue reste nu, rien n'y est tape (le professeur,
+        20/12/2026 : « une konsole sans session claude [...] pour que je puisse y taper les
+        commandes lavande ») ; titre fixe « Konsole : <depot> », jamais memorisee (pas de
+        session_id), donc oubliee a la relance du dock."""
         if not self._moteur:
             self._etat_vide("Le moteur de Konsole n'est pas construit sur cette machine.\n\n"
                             "Lancer le script qtermwidget_binding/build.sh du dépôt "
@@ -684,7 +689,10 @@ class FenetreClaude(QMainWindow):
         prend_le_clavier = geste or clavier_libre_pour()
         gardienne = None if prend_le_clavier else self._vue_qui_a_le_clavier()
         vue = self._fabrique_vue(self._onglets)
-        titre = "%s : %s" % (nom or "Claude", self._nom_du_depot(dossier))
+        titre = "%s : %s" % (nom or ("Konsole" if shell else "Claude"),
+                             self._nom_du_depot(dossier))
+        if shell:
+            self._konsoles.add(vue)
         self._vues.append(vue)
         self._dossiers[vue] = dossier
         self._titres[vue] = titre
@@ -704,9 +712,15 @@ class FenetreClaude(QMainWindow):
                 lambda i=identifiant, g=self._garde_gel: g.compter_sortie(i))
         vue.sig_fond.connect(lambda couleur, v=vue: self._fond_demande(v, couleur))
         vue.sig_termine.connect(lambda code, v=vue: self._session_terminee(v, code))
-        self._debut_derniere_session = time.monotonic()
-        vue.demarrer(commande=None, repertoire=dossier, environnement=variables)
-        if conversation:
+        if not shell:   # [CLA-100] un exit rapide de la Konsole n'est pas un echec de claude
+            self._debut_derniere_session = time.monotonic()
+        # [CLA-100] La Konsole n'a pas SPYDER_CLAUDE_PANE : un `claude` tape dedans ne s'inscrit
+        # pas comme session du dock (sinon memorise, retitre et rouvert en « Claude »).
+        vue.demarrer(commande=None, repertoire=dossier,
+                     environnement=None if shell else variables)
+        if shell:
+            pass                    # [CLA-100] ni claude, ni selecteur, ni bandeau
+        elif conversation:
             self._conversations[vue] = (conversation, dossier)
             self._lancer(vue, self._commande_nouvelle_session(
                 " ".join(["-r", conversation] + ([options] if options else []))))
@@ -815,11 +829,21 @@ class FenetreClaude(QMainWindow):
             action.triggered.connect(
                 lambda checked=False, d=dossier: self.ouvrir_session(d))
         menu.addSeparator()
+        # [CLA-100] Un shell nu, dans le dossier de la session courante : en onglet ou en
+        # cellule selon l'affichage, comme une session.
+        konsole = menu.addAction("Konsole (sans Claude)")
+        konsole.triggered.connect(lambda checked=False: self.ouvrir_une_konsole())
         passees = menu.addAction("Conversations passées…")
         passees.triggered.connect(lambda checked=False: self.ouvrir_l_historique())
         autre = menu.addAction("Autre dossier…")
         autre.triggered.connect(lambda checked=False: self._choisir_un_autre_dossier())
         return menu
+
+    def ouvrir_une_konsole(self):
+        """[CLA-100] Le shell nu du « + » : dossier de la vue courante, sinon le defaut."""
+        vue = self.vue_courante()
+        return self.ouvrir_session(self._dossiers.get(vue) if vue is not None else None,
+                                   shell=True)
 
     def demander_un_dossier(self, ancre=None):
         """Le « + » des onglets comme de la mosaique : le menu des dossiers, sous `ancre`."""
@@ -1674,7 +1698,7 @@ class FenetreClaude(QMainWindow):
         return texte
 
     def _titre_change(self, vue, texte):
-        if not texte:
+        if not texte or vue in self._konsoles:   # [CLA-100] le shell ne retitre pas l'onglet
             return
         self._suivre_titre(vue, texte)
         self._afficher_titre(vue, self._sujets.get(vue) or self._sans_temoin(texte))
@@ -1697,6 +1721,7 @@ class FenetreClaude(QMainWindow):
     def _oublier(self, vue):
         if vue in self._vues:
             self._vues.remove(vue)
+        self._konsoles.discard(vue)
         self._titres.pop(vue, None)
         self._sujets.pop(vue, None)
         identifiant = self._identifiants.pop(vue, None)
@@ -1830,12 +1855,10 @@ class FenetreClaude(QMainWindow):
         boite modale bloque, donc une boite oubliee retiendrait l'extinction."""
         self._se_montrer()                    # fermee depuis la barre des taches : reduite
         if self._boite_de_fermeture is None:
-            nombre = len(self.sessions())
             boite = QMessageBox(self)
             boite.setIcon(QMessageBox.Warning)
             boite.setWindowTitle("Fermer Claude Dock")
-            boite.setText("Fermer le dock et arrêter %s ?" % (
-                "la session ouverte" if nombre == 1 else "les %d sessions ouvertes" % nombre))
+            boite.setText(self.question_de_fermeture())
             fermer = boite.addButton("Fermer", QMessageBox.DestructiveRole)
             annuler = boite.addButton("Annuler", QMessageBox.RejectRole)
             boite.setDefaultButton(annuler)
@@ -1847,6 +1870,21 @@ class FenetreClaude(QMainWindow):
         self._boite_de_fermeture.show()
         self._boite_de_fermeture.raise_()
         self._boite_de_fermeture.activateWindow()
+
+    def question_de_fermeture(self):
+        """[CLA-100] Les Konsoles sont nommees a part : une commande root en cours y serait
+        tuee avec le dock, et elles ne reviennent pas a la relance."""
+        konsoles = [v for v in self.sessions() if v in self._konsoles]
+        nombre = len(self.sessions()) - len(konsoles)
+        parties = []
+        if nombre:
+            parties.append("la session ouverte" if nombre == 1
+                           else "les %d sessions ouvertes" % nombre)
+        if konsoles:
+            parties.append(("la Konsole" if len(konsoles) == 1
+                            else "les %d Konsoles" % len(konsoles))
+                           + " (commande en cours tuée, non rouverte à la relance)")
+        return "Fermer le dock et arrêter %s ?" % (" et ".join(parties) or "les 0 sessions ouvertes")
 
     def _repondre_a_la_fermeture(self, boite, accord):
         self._boite_de_fermeture = None

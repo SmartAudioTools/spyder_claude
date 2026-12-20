@@ -263,8 +263,14 @@ class BandeauUsage(QWidget):
     """
 
     HAUTEUR = 20
-    def __init__(self, parent=None):
+
+    def __init__(self, parent=None, cadre=True):
+        """`cadre=False` : pas de contour, meme taille ; la piste (fond `base`) seule
+        donne l'etendue 0-100 % ([CLA-101], le professeur, 20/12/2026 09:40 : « je ne veux
+        plus de contour pour la jauge de consommation des tokens en bas de claude dock »).
+        Le greffon Spyder garde le contour (demande du 31/07/2026, non revenue)."""
         super().__init__(parent)
+        self._avec_cadre = cadre
         self.setFixedHeight(self.HAUTEUR)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._fenetres = {"cinq_heures": None, "sept_jours": None}
@@ -428,6 +434,8 @@ class BandeauUsage(QWidget):
         painter.drawLine(QPointF(x, rect.y()), QPointF(x, rect.bottom()))
 
     def _dessiner_cadre(self, painter, rect, rayon):
+        if not self._avec_cadre:
+            return
         painter.setPen(QPen(self._couleur_cadre(), self.EPAISSEUR_CADRE))
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(rect, rayon, rayon)
