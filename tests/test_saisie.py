@@ -13,6 +13,7 @@ Lancement :
 import os
 import pty
 import shutil
+import signal
 import sys
 import tempfile
 import termios
@@ -236,9 +237,16 @@ class TestVueSansSession(unittest.TestCase):
         actif = mock.patch.object(type(self.vue), "isActiveWindow", return_value=True)
         actif.start()
         self.addCleanup(actif.stop)
+        # [CLA-107] le focus de la FENETRE (la vue est sa propre fenetre ici), seul lu par la veille
+        fenetre = mock.patch.object(type(self.vue), "focusWidget", return_value=self.vue.terminal)
+        fenetre.start()
+        self.addCleanup(fenetre.stop)
 
     def tearDown(self):
-        self.vue.deleteLater()
+        try:
+            self.vue.deleteLater()
+        except RuntimeError:                       # deja detruite par le test (onglet ferme)
+            pass
         APP.processEvents()
         shutil.rmtree(self.temporaire, ignore_errors=True)
 
@@ -264,7 +272,7 @@ class TestVueSansSession(unittest.TestCase):
     def attendre(self, condition):
         fin = time.monotonic() + 5
         while not condition() and time.monotonic() < fin:
-            time.sleep(0.05)
+            QTest.qWait(50)                        # les minuteurs Qt (veille) tournent
         self.assertTrue(condition())
 
     def test_frappe_dans_la_console_pose_le_pid_du_shell(self):
@@ -317,9 +325,75 @@ class TestVueSansSession(unittest.TestCase):
         self.attendre_l_echo_coupe(maitre)
         QTest.qWait(1500)
         self.assertEqual(self.micro(), pid)
-        with mock.patch.object(type(self.vue), "isActiveWindow", return_value=False):
-            QTest.qWait(1500)                      # le professeur travaille ailleurs
+
+    def dock_inactif(self):
+        """Le professeur est dans une autre application : Qt ne rend plus de focusWidget pour
+        l'application ; la fenetre du dock garde le sien."""
+        for cible, nom, valeur in ((saisie.QApplication, "focusWidget", None),
+                                   (saisie.QApplication, "activeWindow", None),
+                                   (type(self.vue), "isActiveWindow", False)):
+            rustine = mock.patch.object(cible, nom, return_value=valeur)
+            rustine.start()
+            self.addCleanup(rustine.stop)
+
+    def invite_tenue_dock_inactif(self, code="import getpass; getpass.getpass()"):
+        pid, maitre = self.programme(code)
+        APP.sendEvent(self.vue.terminal, QFocusEvent(QEvent.FocusIn, Qt.OtherFocusReason))
+        self.attendre_l_echo_coupe(maitre)
+        self.dock_inactif()
+        QTest.qWait(1500)
+        self.assertEqual(self.micro(), pid)       # le mot de passe se tapera ici au retour
+        return pid, maitre
+
+    def test_cla107_invite_tenue_dock_inactif(self):
+        """Le professeur va chercher le mot de passe ailleurs : ni voix ni rouge ne deplacent le
+        focus du dock (saisie.inst tenu) ; aucune touche ici (test_invite_tenue_au_dela_de_brouillon_max couvre BROUILLON_MAX)."""
+        self.invite_tenue_dock_inactif()
+        self.assertTrue(self.temoin._veille.isActive())
+
+    def test_cla107_ctrl_c_retire_le_temoin(self):
+        pid, _maitre = self.invite_tenue_dock_inactif()
+        os.kill(pid, signal.SIGINT)                # getpass rend l'echo, le programme sort
+        self.attendre(lambda: self.micro() is None)
+
+    def test_cla107_delai_de_sudo_retire_le_temoin(self):
+        """sudo abandonne a passwd_timeout : l'echo revient sans Entree, le shell reste."""
+        self.invite_tenue_dock_inactif(
+            "import termios, time\n"
+            "a = termios.tcgetattr(0); b = list(a); b[3] &= ~termios.ECHO\n"
+            "termios.tcsetattr(0, termios.TCSANOW, b); time.sleep(5)\n"
+            "termios.tcsetattr(0, termios.TCSANOW, a); time.sleep(30)")
+        self.attendre(lambda: self.micro() is None)
+
+    def test_cla107_shell_tue_retire_le_temoin(self):
+        pid, _maitre = self.invite_tenue_dock_inactif()
+        os.kill(pid, signal.SIGKILL)               # pty ferme, /proc/<pid>/fd vide
+        self.attendre(lambda: self.micro() is None)
+
+    def test_cla107_onglet_ferme_retire_le_temoin(self):
+        self.invite_tenue_dock_inactif()
+        self.vue.deleteLater()
+        APP.processEvents()
+        APP.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.attendre(lambda: self.micro() is None)
+
+    def test_cla107_autre_fenetre_de_l_application_retire_le_temoin(self):
+        """Une AUTRE fenetre de la meme application est active (Spyder : editeur, dialogue,
+        dock detache) : les touches y vont, la console ne retient plus rien (relecture W232)."""
+        pid, maitre = self.invite_tenue_dock_inactif()
+        rustine = mock.patch.object(saisie.QApplication, "activeWindow",
+                                    return_value=QWidget())
+        rustine.start()
+        self.addCleanup(rustine.stop)
+        self.attendre(lambda: self.micro() is None)
         self.assertIsNone(self.micro())
+
+    def test_cla107_focus_du_dock_ailleurs_retire_le_temoin(self):
+        """Le focus de la fenetre a quitte la console (geste du professeur) : la veille cesse."""
+        self.invite_tenue_dock_inactif()
+        with mock.patch.object(type(self.vue), "focusWidget", return_value=None):
+            self.attendre(lambda: self.micro() is None)
+        self.assertFalse(self.temoin._veille.isActive())
 
     def test_mode_brut_n_est_pas_une_invite(self):
         """ssh, vim, less : echo coupe aussi, mais sans mode ligne."""

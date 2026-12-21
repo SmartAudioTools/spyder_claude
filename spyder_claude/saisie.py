@@ -266,11 +266,17 @@ class TemoinDeSaisie(QObject):
 
     def _veiller(self):
         """[CLA-102] Vue sans session au clavier : l'invite de mot de passe tient le temoin.
-        Fenetre du dock inactive : ses touches ne vont plus a la console, la retenue cesse (un sudo
-        oublie ne fait pas taire les voix pendant que le professeur travaille ailleurs) ; elle
-        reprend au retour (FocusIn)."""
-        if (self._a_le_clavier() and self._vue.window().isActiveWindow()
-                and self._sans_session()):
+        [CLA-107] Fenetre du dock inactive comprise (le professeur va chercher le mot de passe dans
+        une autre application) : sans temoin, une voix ou une session en attente deplacait le focus
+        du dock inactif, et le mot de passe tape au retour partait dans une session Claude. Le
+        professeur, 20/12/2026 : « il faudrait que ces fenetre de konsole, retiennent le focus tant
+        qu'on a pas valide avec ENter ». La veille continue donc de lire le pty tant que la vue tient
+        le focus de sa fenetre ; l'invite finie sans Entree (Ctrl+C, delai de sudo, shell tue) retire
+        le temoin a la passe suivante, la vue fermee par `destroyed`.
+        Ce qu'elle attrape a tort : un sudo ou read -s oublie au premier plan du dock fait attendre
+        chaque voix jusqu'a ATTENTE_MICRO_MAX (330 s, claude-voix.sh), puis elle parle sans prendre
+        le clavier."""
+        if self._garde_le_focus() and self._sans_session():
             pid_shell = getattr(self._vue, "pid_shell", lambda: 0)()
             if invite_sans_echo(pid_shell):
                 self._etat["invite"] = True
@@ -296,6 +302,18 @@ class TemoinDeSaisie(QObject):
 
     def _a_le_clavier(self):
         actif = QApplication.focusWidget()
+        return actif is not None and (actif is self._vue or self._vue.isAncestorOf(actif))
+
+    def _garde_le_focus(self):
+        """[CLA-107] La vue tient le focus de SA fenetre, active ou non : c'est la que vont les
+        touches au retour du professeur. QApplication.focusWidget() est None quand le dock est
+        inactif, d'ou la lecture sur la fenetre. Mais si une AUTRE fenetre de l'application
+        est active (Spyder : editeur, dialogue, dock detache), les touches y vont : plus rien
+        a retenir."""
+        fenetre = self._vue.window()
+        if QApplication.activeWindow() not in (None, fenetre):
+            return False
+        actif = fenetre.focusWidget()
         return actif is not None and (actif is self._vue or self._vue.isAncestorOf(actif))
 
     def _focus_parti(self):
