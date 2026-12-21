@@ -50,7 +50,7 @@ import uuid
 import qtawesome as qta
 from qtpy.QtCore import QEvent, QProcess, QSettings, QSize, Qt, QTimer
 from qtpy.QtDBus import QDBus, QDBusConnection, QDBusMessage
-from qtpy.QtGui import QPainter
+from qtpy.QtGui import QKeySequence, QPainter, QShortcut
 from qtpy.QtNetwork import QLocalServer, QLocalSocket
 from qtpy.QtWidgets import (QApplication, QDockWidget, QFileDialog,QGraphicsOpacityEffect, QHBoxLayout,
                             QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy,
@@ -496,6 +496,10 @@ class FenetreClaude(QMainWindow):
             # `_basculer_mosaique` pose le cadre une fois a la fin (7,5 s -> mesure 12/11).
             signal.connect(lambda *_ignore: self._en_bascule or self._appliquer_cadre(
                 bool(self._onglets.tabBar().property("smartos_focus"))))
+        # [CLA-109] Pas Ctrl+fleche : elle deplace le curseur mot a mot dans la saisie.
+        for touche, pas in (("Alt+Left", -1), ("Alt+Right", 1)):
+            QShortcut(QKeySequence(touche), self).activated.connect(
+                lambda pas=pas: self.aller_a_l_onglet_voisin(pas))
         barre = self._onglets.tabBar()
         self._teinte = TeinteDesOnglets(
             barre,
@@ -1496,6 +1500,18 @@ class FenetreClaude(QMainWindow):
         """La vue de l'onglet `index` (son emplacement la designe) ; None hors limites ou
         pour l'onglet d'etat vide."""
         return getattr(self._onglets.widget(index), "vue_claude", None)
+
+    def aller_a_l_onglet_voisin(self, pas):
+        """[CLA-109] Clavier a la session voisine (`pas` : -1 ou 1), dans l'ordre des onglets
+        ou des cellules ; en boucle, sans les depots masques."""
+        vues = self._vues_affichees()
+        if not vues:
+            return
+        actuelle = self._vue_qui_a_le_clavier()
+        vue = vues[(vues.index(actuelle) + pas) % len(vues)] if actuelle in vues else vues[0]
+        if not self._en_mosaique:
+            self._onglets.setCurrentIndex(self._onglet_de(vue))
+        vue.setFocus()
 
     def _onglet_de(self, vue):
         emplacement = self._emplacements.get(vue)

@@ -429,6 +429,58 @@ class TestBasculeGardeLeClavier(Banc):
         self.assertEqual(self._a_le_clavier(f), [c])
 
 
+class TestOngletsAuClavier(Banc):
+    """[CLA-109] « naviguer dans les onglets avec les fleches de clavier, avec une
+    combinaison » (le professeur, 21/12/2026) : Alt+gauche / Alt+droite."""
+
+    def _montrer(self, *dossiers):
+        f = self.fenetre()
+        vues = [f.ouvrir_session(dossier) for dossier in dossiers]
+        f.show()
+        f.activateWindow()
+        vues[0].setFocus()
+        f._onglets.setCurrentIndex(0)
+        APP.processEvents()
+        return f, vues
+
+    def _taper(self, f, touche, modificateur=Qt.AltModifier):
+        QTest.keyClick(APP.focusWidget(), touche, modificateur)
+        APP.processEvents()
+        actif = APP.focusWidget()
+        return [v for v in f.sessions() if actif is v or v.isAncestorOf(actif)]
+
+    def test_alt_fleche_suit_l_ordre_en_boucle(self):
+        f, (a, b, c) = self._montrer(None, None, None)
+        for touche, attendue in ((Qt.Key_Right, b), (Qt.Key_Right, c), (Qt.Key_Right, a),
+                                 (Qt.Key_Left, c), (Qt.Key_Left, b)):
+            self.assertEqual(self._taper(f, touche), [attendue])
+            self.assertIs(f._vue_a(f._onglets.currentIndex()), attendue)
+
+    def test_ctrl_fleche_reste_a_la_saisie(self):
+        f, (a, _b) = self._montrer(None, None)
+        self.assertEqual(self._taper(f, Qt.Key_Right, Qt.ControlModifier), [a])
+
+    def test_onglet_masque_saute_puis_seul_visible(self):
+        pro, perso = (os.path.join(self.temporaire, nom) for nom in ("Prof", "MAO"))
+        os.makedirs(pro)
+        os.makedirs(perso)
+        f, (a, _b, c) = self._montrer(pro, perso, pro)
+        f.poser_masques({perso})
+        self.assertEqual(self._taper(f, Qt.Key_Right), [c])
+        self.assertEqual(self._taper(f, Qt.Key_Left), [a])
+        c.terminer()
+        a.setFocus()
+        self.assertEqual(self._taper(f, Qt.Key_Right), [a])
+
+    def test_en_mosaique_le_clavier_passe_a_la_cellule_voisine(self):
+        f, (a, b) = self._montrer(None, None)
+        f.basculer_mosaique(True)
+        APP.processEvents()
+        self.assertEqual(self._taper(f, Qt.Key_Right), [b])
+        self.assertEqual(self._taper(f, Qt.Key_Right), [a])
+        self.assertTrue(f.en_mosaique())
+
+
 class TestReprise(Banc):
     """« pouvoir reprendre toutes les sessions où elles en sont après une fermeture /
     reouverture » (utilisateur, 11/10/2026)."""
