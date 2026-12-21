@@ -444,7 +444,8 @@ class TestBasculeGardeLeClavier(Banc):
 
 class TestTitreAffiche(Banc):
     """[CLA-113] « remplacer le mot "Superviseur" par un symbole ⭐ » ; [CLA-114] « ne mettre le
-    nom du depot dans le titre que quand on affiche simultanement [...] plusieurs depots »."""
+    nom du depot dans le titre que quand on affiche simultanement [...] plusieurs depots » ;
+    [CLA-118] « pour le superviseur je ne veux pas que tu retire le nom du dépot »."""
 
     def depot(self, nom):
         dossier = os.path.join(self.temporaire, nom)
@@ -463,7 +464,7 @@ class TestTitreAffiche(Banc):
         for titre in ("Superviseur Prof", "W1 - Prof - notes du Prof", "Worker 3 Prof : Prof",
                       "W2 - le Superviseur"):
             f._afficher_titre(f.ouvrir_session(prof), titre)
-        courts = ["⭐", "W1 - notes du Prof", "Worker 3", "W2 - le Superviseur"]
+        courts = ["⭐ Prof", "W1 - notes du Prof", "Worker 3", "W2 - le Superviseur"]
         longs = ["⭐ Prof", "W1 - Prof - notes du Prof", "Worker 3 Prof : Prof",
                  "W2 - le Superviseur"]
         self.assertEqual(self.onglets(f), courts)

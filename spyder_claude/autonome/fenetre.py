@@ -1716,10 +1716,12 @@ class FenetreClaude(QMainWindow):
         self._afficher_titre(vue, self._sujets.get(vue) or self._sans_temoin(texte))
 
     def _titre_affiche(self, vue):
-        """[CLA-114] Sans le nom du depot tant qu'un seul depot est affiche ; [CLA-113] ⭐ pour
-        « Superviseur ». A l'affichage seul : claude-profil.sh lit le mot dans le fichier sujet."""
+        """[CLA-114] Sans le nom du depot tant qu'un seul depot est affiche, sauf pour le
+        Superviseur ([CLA-118], « pour le superviseur je ne veux pas que tu retire le nom du
+        dépot », le professeur, 22/12/2026) ; [CLA-113] ⭐ pour « Superviseur ». A l'affichage
+        seul : claude-profil.sh lit le mot dans le fichier sujet."""
         titre = self._titres.get(vue, "")
-        if not self._plusieurs_depots:
+        if not self._plusieurs_depots and not titre.startswith("Superviseur"):
             depot = re.escape(self._nom_du_depot(self._dossiers.get(vue)))
             titre = re.sub(r"^(Superviseur|Worker \S+) %s(?= - | : |$)" % depot, r"\1", titre)
             titre = re.sub(r" [-:] %s(?= - | : |$)" % depot, "", titre)
