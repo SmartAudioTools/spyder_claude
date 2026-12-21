@@ -994,6 +994,32 @@ class TestRemanier(unittest.TestCase):
                     self.assertIsNone(ferme[0].parentWidget())
                     self._comparer(mosaique, elements)
 
+    def test_plusieurs_sessions_ajoutees_d_un_coup(self):
+        """[CLA-112] Recocher un depot rend toutes ses sessions : 19 + 13, une rangee entiere
+        restait cachee (le professeur, 21/12/2026 : 15 sessions visibles sur 19)."""
+        for avant, apres in ((19, 32), (1, 7), (6, 13), (13, 32), (4, 31)):
+            with self.subTest(avant=avant, apres=apres):
+                tous = self._elements("v%d" % i for i in range(apres))
+                # Un sur deux d'abord : les sessions des deux depots sont melees.
+                gardes = (tous[::2] + tous[1::2])[:avant]
+                moitie = [e for e in tous if e in gardes]
+                mosaique = self._mosaique(moitie)
+                for elements in (tous, moitie, tous, moitie):     # coche, decoche, recoche...
+                    mosaique.disposer(elements)
+                    self._comparer(mosaique, elements)
+                    self.assertTrue(all(vue.isVisible() for vue, _nom in elements))
+                    rangees = [mosaique._racine.widget(i)
+                               for i in range(mosaique._racine.count())]
+                    self.assertTrue(all(r.isVisible() and r.count() for r in rangees))
+                    self.assertEqual(sum(r.count() for r in rangees), len(elements))
+                    # [CLA-110] Alt+bas depuis la premiere : une vue visible par rangee.
+                    vue, visitees = elements[0][0], []
+                    for _ in rangees:
+                        visitees.append(vue)
+                        vue = mosaique.vue_de_la_rangee_voisine(vue, 1)
+                        self.assertTrue(vue.isVisible())
+                    self.assertEqual(len(set(visitees)), len(rangees))
+
     def test_reordonner(self):
         elements = self._elements("v%d" % i for i in range(7))
         mosaique = self._mosaique(elements)

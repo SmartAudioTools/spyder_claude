@@ -870,6 +870,14 @@ class Mosaique(QWidget, GlisserDeposer):
                     if rangee.widget(place) is not cellule:
                         rangee.insertWidget(place, cellule)
                     self._cellules.append(cellule)
+                    # [CLA-112] Une cellule ou une rangee nee ici, sous un QSplitter deja
+                    # visible, peut rester cachee des que plusieurs s'ajoutent d'un coup (un
+                    # depot recoche) : 19 + 13 sessions n'en montraient que 27. Avant
+                    # `egaliser`, qui ne donne aucune place a un widget cache.
+                    if cellule.isHidden():
+                        cellule.show()
+                if rangee.isHidden():
+                    rangee.show()
                 reste = reste[combien:]
             for numero in reversed(range(len(tailles), self._racine.count())):
                 rangee = self._racine.widget(numero)      # vide : ses cellules sont montees
