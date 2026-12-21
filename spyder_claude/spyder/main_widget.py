@@ -1637,9 +1637,8 @@ class PanneauClaude(PluginMainWidget):
             if identifiant in dictees:
                 if etat_instances.claude_a_quitte(vue):    # [AUD-20] K1
                     texte, _valider = dictees.pop(identifiant)
-                    etat_instances.tracer_dictee(
-                        "panneau Spyder : onglet %s sans Claude (shell au premier plan) - "
-                        "%d caracteres NON tapes" % (identifiant, len(texte)))
+                    etat_instances.garder_dictee_refusee(   # [CLA-102] NFO8
+                        identifiant, texte, "panneau Spyder")
                     continue
                 self._taper_la_dictee(vue, *dictees.pop(identifiant))
         for identifiant in dictees:   # ce qui reste visait un onglet ferme
@@ -1893,7 +1892,7 @@ class PanneauClaude(PluginMainWidget):
         # [CLA-63] micro ouvert pour une autre session que la cible : demande non consommee,
         # prise de parole non notee, toutes deux servies a la fermeture du micro.
         cible = etat_instances.demande_de_focus(consommer=False)
-        if cible and etat_instances.dictee_d_un_autre(vers=cible) is None:
+        if cible and not etat_instances.echange_d_un_autre(vers=cible):   # [CLA-102] NFO2
             # [AUD-20] FO13 : onglet inconnu ici, la demande reste un moment pour le dock.
             if self.activer_session(cible) or etat_instances.demande_de_focus_perimee():
                 etat_instances.demande_de_focus()

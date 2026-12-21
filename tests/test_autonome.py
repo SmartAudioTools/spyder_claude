@@ -1895,6 +1895,25 @@ class TestSaisieGardeLeClavier(Banc):
         f._fond_demande(vue, etat_instances.COULEURS["waiting"])
         APP.processEvents()
 
+    def test_cla102_nfo2_l_arbitre_attend_la_voix_et_le_micro_d_une_autre(self):
+        """[CLA-102] NFO2 : la demande de l'arbitre vers a etait servie pendant la voix de b."""
+        f, a, b = self.preparer()
+        b.setFocus()
+        self.parler_pour_b()
+        etat_instances.deposer_demande_de_focus(f.identifiant_de(a))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+        os.remove(os.path.join(etat_instances.dossier_etat(), "voix.pid"))
+        self.registre("micro-a-venir", "%d\n" % os.getpid())     # b a fini, son micro vient
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+        os.remove(os.path.join(etat_instances.dossier_etat(), "micro-a-venir"))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+
     def test_aud20_fo2_le_rouge_attend_la_voix_et_le_micro_d_une_autre(self):
         """[AUD-20] FO2 : a passait au rouge pendant la voix de b et lui prenait le clavier."""
         f, a, b = self.preparer()
@@ -2098,6 +2117,24 @@ class TestSaisieGardeLeClavier(Banc):
                 APP.processEvents()
                 self.assertEqual(self.clavier(f), [c])
 
+    def test_cla102_nfo5_ouverture_sans_geste_respecte_le_brouillon(self):
+        """[CLA-102] NFO5 : saisie.inst expire (60 s), le brouillon non envoye reste ; une session
+        ouverte par une autre lui prenait le clavier au milieu du message."""
+        f, a, _b = self.preparer()
+        os.remove(os.path.join(etat_instances.dossier_etat(), "inst-%d" % os.getpid()))
+        a.setFocus()
+        APP.processEvents()
+        a.widgets_du_terminal = lambda: [a]
+        saisie.TemoinDeSaisie(a, os.getpid)
+        a.temoin_de_saisie.eventFilter(
+            a, QKeyEvent(QEvent.KeyPress, Qt.Key_B, Qt.NoModifier, "b"))
+        etat_instances.retirer_saisie(os.getpid())               # les 60 s sont passees
+        saisie._derniere_souris["t"] = None
+        self.assertTrue(saisie.brouillon_en_cours(a))
+        self.assertIsNotNone(f.ouvrir_session(geste=False))
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [a])
+
     def test_aud20_k1_dictee_refusee_quand_claude_a_quitte(self):
         """[AUD-20] K1 : le shell de la vue recevait la phrase dictee, puis Entree."""
         f, a, b = self.preparer()
@@ -2108,6 +2145,12 @@ class TestSaisieGardeLeClavier(Banc):
             self.registre("dictee-pane-%s@0001.valider" % f.identifiant_de(vue), "bonjour")
         f.relire_le_registre()
         self.assertEqual((a.envois, b.envois), ([], ["bonjour"]))
+        # [CLA-102] NFO8 : le texte refuse n'est plus perdu, il est garde comme K2
+        with open(os.path.join(etat_instances.dossier_etat(), "dictees-orphelines.txt"),
+                  encoding="utf-8") as garde:
+            lignes = garde.read().splitlines()
+        self.assertEqual(len(lignes), 1)
+        self.assertIn("refusee-%s : bonjour" % f.identifiant_de(a), lignes[0])
 
     def test_fond_rouge_pendant_la_saisie_ne_prend_pas_le_clavier(self):
         """[CLA-41], 10/12/2026 18:12 : « le focus change encore alors que je suis en train
@@ -2283,6 +2326,8 @@ class TestFiltreDesDepots(Banc):
         self.assertIn(vue, f.sessions())
         self.assertNotIn(vue, self.visibles(f))
         self.assertEqual(f.vue_courante(), courante)
+        actif = f.focusWidget()                                  # [CLA-102] NFO1
+        self.assertFalse(actif is vue or vue.isAncestorOf(actif))   # clavier pas dans la cachee
 
     def test_defaut_du_plus_masque_prend_le_premier_affiche(self):
         f = self.fenetre_a_trois()

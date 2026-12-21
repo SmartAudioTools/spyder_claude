@@ -684,7 +684,9 @@ class FenetreClaude(QMainWindow):
         identifiant = uuid.uuid4().hex[:12]
         variables = etat_instances.variables_de_session(identifiant, os.getpid())
 
-        prend_le_clavier = geste or clavier_libre_pour()
+        # [CLA-102] NFO5 : un brouillon non envoye garde le clavier au-dela de saisie.inst (60 s)
+        prend_le_clavier = geste or (clavier_libre_pour()
+                                     and not brouillon_en_cours(self._vue_qui_a_le_clavier()))
         gardienne = None if prend_le_clavier else self._vue_qui_a_le_clavier()
         vue = self._fabrique_vue(self._onglets)
         titre = "%s : %s" % (nom or ("Konsole" if shell else "Claude"),
@@ -727,7 +729,7 @@ class FenetreClaude(QMainWindow):
         else:
             self._lancer(vue, self.commande_claude())
             self._poser_bandeau(vue)
-        if prend_le_clavier:
+        if prend_le_clavier and not self._est_masquee(vue):   # [CLA-102] NFO1 : pas dans une vue cachee
             vue.setFocus()
         elif gardienne is not None:
             actif = self.focusWidget()    # la mosaique refaite a pu le lui retirer
@@ -1677,7 +1679,8 @@ class FenetreClaude(QMainWindow):
         if pid_shell > 0 and vue.pid_premier_plan() == pid_shell:
             self._arreter_relance(vue)
             self._lancer(vue, self._commande_nouvelle_session(suivi[2]))
-            if clavier_libre_pour(self._identifiants.get(vue)):   # [CLA-41] relance, [CLA-63]
+            if clavier_libre_pour(self._identifiants.get(vue)) \
+                    and not brouillon_en_cours(self._vue_qui_a_le_clavier()):   # [CLA-102] NFO5
                 vue.setFocus()
             return
         suivi[1] += self.PERIODE_RELANCE
@@ -2211,9 +2214,8 @@ class FenetreClaude(QMainWindow):
             if identifiant in dictees:
                 if etat_instances.claude_a_quitte(vue):    # [AUD-20] K1
                     texte, _valider = dictees.pop(identifiant)
-                    etat_instances.tracer_dictee(
-                        "dock autonome : onglet %s sans Claude (shell au premier plan) - "
-                        "%d caracteres NON tapes" % (identifiant, len(texte)))
+                    etat_instances.garder_dictee_refusee(   # [CLA-102] NFO8
+                        identifiant, texte, "dock autonome")
                     continue
                 self._taper_la_dictee(vue, *dictees.pop(identifiant))
         for identifiant in dictees:
@@ -2515,7 +2517,8 @@ class FenetreClaude(QMainWindow):
         cible = etat_instances.demande_de_focus(consommer=False)
         if cible:
             dicte = etat_instances.dictee_d_un_autre(vers=cible)
-            if protege or dicte is not None:
+            # [CLA-102] NFO2 : ni la voix ni le micro a venir d'une AUTRE session (echange vocal)
+            if protege or dicte is not None or etat_instances.echange_d_un_autre(vers=cible):
                 if cible != getattr(self, "_cible_retenue", None):
                     self._cible_retenue = cible
                     etat_instances.tracer_dictee(

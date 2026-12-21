@@ -101,8 +101,24 @@ def _lire_fichier_shell(chemin):
 _FICHIERS_LUS = {}
 
 
-def _vivant(pid):
-    """Le processus existe-t-il encore ?
+def _demarre_apres(pid, temoin):
+    """[CLA-102] NFO9 : le processus `pid` a demarre APRES la derniere ecriture de `temoin` (avec 2 s
+    de marge) : ce n'est pas son ecrivain, le PID a ete recycle. Faux quand on ne peut pas savoir
+    (/proc illisible, autre espace de noms) : on retombe alors sur la seule existence, comme avant."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as fichier:
+            depart = int(fichier.read().rsplit(b")", 1)[1].split()[19])
+        with open("/proc/stat", "rb") as fichier:
+            demarrage = next(int(l.split()[1]) for l in fichier if l.startswith(b"btime "))
+        debut = demarrage + depart / os.sysconf("SC_CLK_TCK")
+        return debut > os.stat(temoin).st_mtime + 2
+    except (OSError, ValueError, IndexError, StopIteration):
+        return False
+
+
+def _vivant(pid, temoin=None):
+    """Le processus existe-t-il encore ? Avec `temoin` (le fichier qui porte ce PID) : et n'est-il
+    pas un PID recycle depuis ([CLA-102] NFO9, `_demarre_apres`) ?
 
     ⚠ `os.kill(pid, 0)` et non `pgrep` : depuis le bac a sable de Claude, l'espace de
     noms des PID est isole et `pgrep` est aveugle aux processus de la machine. Ici, on
@@ -113,10 +129,11 @@ def _vivant(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        pass                    # le processus existe, il ne nous appartient pas (dock / compte claude)
     except (OSError, OverflowError, ValueError):
-        # PermissionError : le processus existe, il ne nous appartient pas.
         return True
-    return True
+    return temoin is None or not _demarre_apres(pid, temoin)
 
 
 def lire_instances(dossier=None):
@@ -147,7 +164,7 @@ def lire_instances(dossier=None):
             pid = int(nom[5:])
         except ValueError:
             continue
-        if not _vivant(pid):
+        if not _vivant(pid, os.path.join(dossier, nom)):
             continue
         valeurs = _lire_fichier_shell(os.path.join(dossier, nom))
         if valeurs.get("CW_SVC") != SERVICE_SPYDER:
@@ -387,7 +404,7 @@ def dictee_d_un_autre(vers=None, dossier=None):
     # vie, le clavier restait retenu jusqu'a 330 s.
     try:
         with open(os.path.join(dossier, "dictee.pid"), encoding="utf-8") as fichier:
-            if not _vivant(int(fichier.read().strip())):
+            if not _vivant(int(fichier.read().strip()), fichier.name):
                 return None
     except (OSError, ValueError):
         return None
@@ -456,7 +473,7 @@ def onglet_qui_parle(dossier=None):
             pour = int(fichier.read().strip())
     except (OSError, ValueError):
         return None
-    if not _vivant(lecteur):
+    if not _vivant(lecteur, os.path.join(dossier, FICHIER_VOIX_PID)):
         return None
     for identifiant, donnees in lire_instances(dossier).items():
         if donnees["pid"] == pour:
@@ -498,7 +515,7 @@ def pid_de_l_onglet(identifiant, dossier=None):
                     # signaler une session du compte claude, EPERM la faisait croire morte et la
                     # voix de W122 a parle pendant la frappe (le professeur, 21:01).
                     pid = int(nom[5:])
-                    if _vivant(pid):
+                    if _vivant(pid, fichier.name):
                         return pid
         except (OSError, ValueError):
             continue
@@ -522,6 +539,25 @@ SUFFIXE_VALIDER = ".valider"
 AGE_ORPHELINE = 60
 
 
+def _garder_le_texte(nom, texte, dossier):
+    """Ajoute une dictee non tapee a `dictees-orphelines.txt` (leve OSError)."""
+    with open(os.path.join(dossier, "dictees-orphelines.txt"), "a", encoding="utf-8") as garde:
+        garde.write("%s %s : %s\n" % (time.strftime("%d/%m %H:%M:%S"), nom, texte))
+
+
+def garder_dictee_refusee(identifiant, texte, qui, dossier=None):
+    """[CLA-102] NFO8 : dictee refusee par K1 (Claude parti de l'onglet), deja retiree de sa boite :
+    le texte va dans `dictees-orphelines.txt`, comme K2, au lieu de n'en tracer que la longueur."""
+    dossier = dossier or dossier_etat()
+    try:
+        _garder_le_texte("refusee-%s" % identifiant, texte, dossier)
+        garde = "gardes dans dictees-orphelines.txt"
+    except OSError:
+        garde = "PERDUS (dictees-orphelines.txt inecrivable)"
+    tracer_dictee("%s : onglet %s sans Claude (shell au premier plan) - %d caracteres NON tapes, %s"
+                  % (qui, identifiant, len(texte), garde), dossier)
+
+
 def _ranger_si_orpheline(chemin, dossier):
     """Dictee destinee a un onglet disparu (dock relance pendant la dictee) : le texte passe dans
     `dictees-orphelines.txt` et le journal le dit, au lieu de rester la sans que rien ne le signale."""
@@ -531,8 +567,7 @@ def _ranger_si_orpheline(chemin, dossier):
         with open(chemin, "r", encoding="utf-8", errors="replace") as fichier:
             texte = fichier.read()
         if texte:
-            with open(os.path.join(dossier, "dictees-orphelines.txt"), "a", encoding="utf-8") as garde:
-                garde.write("%s %s : %s\n" % (time.strftime("%d/%m %H:%M:%S"), os.path.basename(chemin), texte))
+            _garder_le_texte(os.path.basename(chemin), texte, dossier)
         os.unlink(chemin)
     except OSError:
         return

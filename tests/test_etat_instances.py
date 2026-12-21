@@ -146,6 +146,17 @@ class TestLectureDuRegistre(BaseRegistre):
                              service="org.kde.konsole-999")
         self.assertEqual(etat_instances.etats_par_onglet(), {})
 
+    def test_cla102_nfo9_pid_recycle_est_ignore(self):
+        """[CLA-102] NFO9 : un temoin ecrit AVANT le demarrage du processus qui porte ce PID
+        aujourd'hui (instance morte, PID repris) ne retient plus rien."""
+        self.ecrire_instance(os.getpid(), "waiting", "abc123")
+        temoin = os.path.join(self.registre, "inst-%d" % os.getpid())
+        ancien = time.time() - 3600 * 24 * 30                     # bien avant ce test
+        os.utime(temoin, (ancien, ancien))
+        self.assertEqual(etat_instances.etats_par_onglet(), {})
+        os.utime(temoin, None)                                    # reecrit maintenant : vivant
+        self.assertEqual(etat_instances.etats_par_onglet(), {"abc123": "waiting"})
+
     def test_une_instance_morte_est_ignoree(self):
         """Un PID libre ne doit rien colorer — sinon un onglet reste rouge pour toujours."""
         # PID hors de portee : aucun processus ne peut le porter.
