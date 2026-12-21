@@ -500,6 +500,13 @@ class FenetreClaude(QMainWindow):
         for touche, pas in (("Alt+Left", -1), ("Alt+Right", 1)):
             QShortcut(QKeySequence(touche), self).activated.connect(
                 lambda pas=pas: self.aller_a_l_onglet_voisin(pas))
+        # [CLA-110] Actifs en mosaique seulement : en onglets, Alt+haut/bas reste au terminal.
+        self._raccourcis_de_rangee = []
+        for touche, pas in (("Alt+Up", -1), ("Alt+Down", 1)):
+            raccourci = QShortcut(QKeySequence(touche), self)
+            raccourci.setEnabled(False)
+            raccourci.activated.connect(lambda pas=pas: self.aller_a_la_rangee_voisine(pas))
+            self._raccourcis_de_rangee.append(raccourci)
         barre = self._onglets.tabBar()
         self._teinte = TeinteDesOnglets(
             barre,
@@ -1513,6 +1520,12 @@ class FenetreClaude(QMainWindow):
             self._onglets.setCurrentIndex(self._onglet_de(vue))
         vue.setFocus()
 
+    def aller_a_la_rangee_voisine(self, pas):
+        """[CLA-110] Mosaique : clavier a la cellule du dessus (-1) ou du dessous (1)."""
+        vue = self._mosaique.vue_de_la_rangee_voisine(self._vue_qui_a_le_clavier(), pas)
+        if vue is not None:
+            vue.setFocus()
+
     def _onglet_de(self, vue):
         emplacement = self._emplacements.get(vue)
         return -1 if emplacement is None else self._onglets.indexOf(emplacement)
@@ -2045,6 +2058,8 @@ class FenetreClaude(QMainWindow):
         continuent d'etre tenus a jour (`_afficher_titre`, `_appliquer_vitesse`)."""
         self._rendre_l_empruntee()
         self._en_mosaique = True
+        for raccourci in self._raccourcis_de_rangee:
+            raccourci.setEnabled(True)
         self._retirer_etat_vide()
         self._onglets.hide()
         self._mosaique.show()
@@ -2087,6 +2102,8 @@ class FenetreClaude(QMainWindow):
             active = affichees[0] if affichees else active
         courant = max(0, self._onglet_de(active)) if active is not None else 0
         self._en_mosaique = False
+        for raccourci in self._raccourcis_de_rangee:
+            raccourci.setEnabled(False)
         if self._onglets.count():
             self._onglets.setCurrentIndex(courant)
             self._suivre_l_onglet_courant(courant)   # sans signal si l'index n'a pas change

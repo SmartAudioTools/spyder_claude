@@ -1072,6 +1072,21 @@ class Mosaique(QWidget, GlisserDeposer):
                 return cellule
         return None
 
+    def vue_de_la_rangee_voisine(self, vue, pas):
+        """[CLA-110] La vue de la rangee du dessus (`pas` -1) ou du dessous (1), en boucle :
+        celle dont le milieu est le plus proche, les rangees n'ayant ni le meme nombre de
+        cellules ni les memes largeurs. Sans cellule pour `vue` : la premiere."""
+        cellule = self.cellule_de(vue)
+        if cellule is None:
+            return self._cellules[0].vue if self._cellules else None
+        numero = self._racine.indexOf(cellule.parentWidget())
+        rangee = self._racine.widget((numero + pas) % self._racine.count())
+        if rangee is cellule.parentWidget():
+            return vue
+        milieu = cellule.geometry().center().x()
+        return min((rangee.widget(i) for i in range(rangee.count())),
+                   key=lambda c: abs(c.geometry().center().x() - milieu)).vue
+
     def poser_titre(self, vue, titre):
         cellule = self.cellule_de(vue)
         if cellule is not None:

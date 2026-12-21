@@ -480,6 +480,34 @@ class TestOngletsAuClavier(Banc):
         self.assertEqual(self._taper(f, Qt.Key_Right), [a])
         self.assertTrue(f.en_mosaique())
 
+    def test_en_mosaique_haut_et_bas_changent_de_rangee(self):
+        """[CLA-110] « il faut aussi les fleches haut et bas en mode mosaique ! »"""
+        f, (a, b, c, d, e) = self._montrer(*[None] * 5)     # rangees a b c / d e
+        f.resize(1200, 800)
+        f.basculer_mosaique(True)
+        APP.processEvents()
+        for depart, touche, attendue in ((a, Qt.Key_Down, d), (c, Qt.Key_Down, e),
+                                         (d, Qt.Key_Up, a), (e, Qt.Key_Up, c),
+                                         (a, Qt.Key_Up, d), (e, Qt.Key_Down, c)):
+            depart.setFocus()
+            self.assertEqual(self._taper(f, touche), [attendue])
+
+    def test_mosaique_d_une_rangee_le_clavier_y_reste(self):
+        f, (a, _b) = self._montrer(None, None)
+        f.basculer_mosaique(True)
+        APP.processEvents()
+        a.setFocus()
+        self.assertEqual(self._taper(f, Qt.Key_Down), [a])
+
+    def test_en_onglets_alt_haut_et_bas_restent_au_terminal(self):
+        f, (a, _b) = self._montrer(None, None)
+        for mosaique in (None, True, False):    # au depart, puis apres un aller-retour
+            if mosaique is not None:
+                f.basculer_mosaique(mosaique)
+            APP.processEvents()
+            self.assertEqual([r.isEnabled() for r in f._raccourcis_de_rangee],
+                             [bool(mosaique)] * 2)
+
 
 class TestReprise(Banc):
     """« pouvoir reprendre toutes les sessions où elles en sont après une fermeture /
