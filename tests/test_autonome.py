@@ -1008,31 +1008,68 @@ class TestKonsole(Banc):
         self.assertEqual([v for v, _ in f._elements()][-2:], [claude, konsole])
         self.assertEqual(konsole.envois, [])
 
-    def test_registre_fermeture_et_relance_la_tolerent_et_l_oublient(self):
+    def test_registre_fermeture_et_relance_la_tolerent_et_la_rouvrent(self):
+        """[CLA-108] « il faudrait aussi que le claud dock sauvegarde les ongles konsole à sa
+        fermeture et les restore à l'ouverture » (le professeur, 21/12/2026). Echoue sans le
+        correctif : la Konsole n'etait jamais memorisee ([CLA-100]), donc pas rouverte."""
         f, depot, claude, konsole = self._avec_une_konsole()
+        konsole.pids = (0, 0)                        # pas de /proc : le dossier d'ouverture
         self.statusline(os.getpid(), f.identifiant_de(claude), "abc-123", depot)
         f.relire_le_registre()                       # etats, sujets, vitesses, memorisation
         konsole.sig_sortie.emit()
         f.relire_le_registre()
         self.assertEqual(json.loads(f._reglages.value("sessions_ouvertes")),
-                         [["abc-123", depot]])
-        self.assertIn("la Konsole", f.question_de_fermeture())
+                         [["abc-123", depot], ["konsole", depot]])
         self.assertIn("les 2 sessions ouvertes et la Konsole", f.question_de_fermeture())
+        self.assertIn("rouverte vide", f.question_de_fermeture())
         f.close()
         self.assertEqual(konsole.arrets, [True])
+        self.assertEqual(json.loads(f._reglages.value("sessions_ouvertes")),
+                         [["abc-123", depot], ["konsole", depot]])   # la fermeture la garde
         os.remove(os.path.join(self.temporaire, "claude-windows", "usage-%d" % os.getpid()))
         g = self.fenetre()
         g.demarrer()
-        self.assertEqual([v.envois for v in g.sessions()], [["clear; cat -r abc-123\n"]])
+        reprises = g.sessions()
+        self.assertEqual([v.envois for v in reprises], [["clear; cat -r abc-123\n"], []])
+        self.assertIn(reprises[1], g._konsoles)
+        self.assertEqual(reprises[1].demarrages[0][1], depot)
+        self.assertIsNone(reprises[1].demarrages[0][2])          # toujours sans SPYDER_CLAUDE_PANE
+        self.assertEqual(g._titres[reprises[1]], "Konsole : SmartOS")
+
+    def test_son_dossier_courant_est_lu_dans_proc(self):
+        """[CLA-108] Le dossier garde est celui ou le shell est ALLE (cd), pas celui d'ouverture."""
+        f, depot, claude, konsole = self._avec_une_konsole()
+        konsole.pids = (os.getpid(), os.getpid())  # /proc/<pid>/cwd : le dossier du banc
+        f.relire_le_registre()
+        self.assertEqual(json.loads(f._reglages.value("sessions_ouvertes"))[-1],
+                         ["konsole", os.getcwd()])
+
+    def test_ordre_garde_et_dossier_disparu_au_dossier_par_defaut(self):
+        """[CLA-108] Chaque Konsole revient a sa place ; un dossier disparu (volume non monte)
+        la rouvre dans le dossier par defaut, et la barre d'etat le dit."""
+        disparu = os.path.join(self.temporaire, "demonte")
+        liste = [["konsole", self.temporaire], ["abc-123", "/projet"], ["konsole", disparu]]
+        f = self.fenetre(commande="claude -r", sessions_ouvertes=json.dumps(liste))
+        f.demarrer()
+        vues = f.sessions()
+        self.assertEqual([v in f._konsoles for v in vues], [True, False, True])
+        self.assertEqual(vues[0].demarrages[0][1], self.temporaire)
+        self.assertEqual(vues[2].demarrages[0][1], f.dossier_par_defaut())
+        self.assertIn(disparu, f.statusBar().currentMessage())
 
     def test_exit_ferme_son_onglet_sans_la_marquer_fermee(self):
         f, depot, claude, konsole = self._avec_une_konsole()
+        f.relire_le_registre()
+        self.assertEqual(json.loads(f._reglages.value("sessions_ouvertes")), [["konsole", depot]])
         konsole.terminer()
         self.assertEqual(f.sessions()[-1], claude)
         self.assertEqual(f._onglets.count(), len(f.sessions()))
         self.assertNotIn(konsole, f.sessions())
         self.assertEqual(f._sessions_fermees(), [])
         self.assertNotIn(konsole, f._konsoles)
+        f.relire_le_registre()                       # [CLA-108] et sort de la liste
+        self.assertNotIn("konsole", [s for s, _ in
+                                     json.loads(f._reglages.value("sessions_ouvertes"))])
 
 
 class TestMenuDeDolphin(Banc):

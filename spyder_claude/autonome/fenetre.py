@@ -327,6 +327,9 @@ class FenetreClaude(QMainWindow):
     # [CLA-108] {session_id: sujet} des conversations memorisees : le registre (tmpfs) perd
     # les sujet-* au redemarrage, le dock les y repose a la reprise.
     CLE_SUJETS = "sujets_sessions"
+    # [CLA-108] point 2 : une Konsole (shell nu, [CLA-100]) entre dans `sessions_ouvertes` a sa
+    # place, sous ce faux session_id ; seul son dossier courant est garde.
+    SESSION_KONSOLE = "konsole"
     # Une copie DATEE de chaque liste ecrite, a cote du fichier de reglages (demande de
     # l'utilisateur, 12/11/2026 : « il ne faudrait pas écraser, mais avoir des fichiers
     # incrementaux avec des dates »). Les plus anciennes partent au-dela de ce nombre.
@@ -675,8 +678,8 @@ class FenetreClaude(QMainWindow):
         ne prend ni l'ecran ni le clavier si le professeur s'en sert ([AUD-20] FO8).
         [CLA-100] `shell=True` : le shell de la vue reste nu, rien n'y est tape (le professeur,
         20/12/2026 : « une konsole sans session claude [...] pour que je puisse y taper les
-        commandes lavande ») ; titre fixe « Konsole : <depot> », jamais memorisee (pas de
-        session_id), donc oubliee a la relance du dock."""
+        commandes lavande ») ; titre fixe « Konsole : <depot> ». [CLA-108] Memorisee sous
+        SESSION_KONSOLE avec son dossier courant, rouverte a la relance sur une invite neuve."""
         if not self._moteur:
             self._etat_vide("Le moteur de Konsole n'est pas construit sur cette machine.\n\n"
                             "Lancer le script qtermwidget_binding/build.sh du dépôt "
@@ -1890,7 +1893,7 @@ class FenetreClaude(QMainWindow):
 
     def question_de_fermeture(self):
         """[CLA-100] Les Konsoles sont nommees a part : une commande root en cours y serait
-        tuee avec le dock, et elles ne reviennent pas a la relance."""
+        tuee avec le dock ; [CLA-108] elles reviennent a la relance, sur une invite neuve."""
         konsoles = [v for v in self.sessions() if v in self._konsoles]
         nombre = len(self.sessions()) - len(konsoles)
         parties = []
@@ -1900,7 +1903,7 @@ class FenetreClaude(QMainWindow):
         if konsoles:
             parties.append(("la Konsole" if len(konsoles) == 1
                             else "les %d Konsoles" % len(konsoles))
-                           + " (commande en cours tuée, non rouverte à la relance)")
+                           + " (commande en cours tuée, rouverte vide à la relance)")
         return "Fermer le dock et arrêter %s ?" % (" et ".join(parties) or "les 0 sessions ouvertes")
 
     def _repondre_a_la_fermeture(self, boite, accord):
@@ -2251,14 +2254,17 @@ class FenetreClaude(QMainWindow):
     def _memoriser_les_sessions(self):
         """Ecrit les conversations ouvertes A CHAQUE CHANGEMENT (un plantage ne laisse pas
         le temps d'ecrire a la fermeture). Muet tant que la reprise n'est pas passee."""
-        if self._sessions_memorisees is None:
+        # [CLA-108] _en_fermeture : la liste d'avant la fermeture reste celle reprise (un
+        # onglet deplace pendant que les vues s'arretent ne la reecrit pas).
+        if self._sessions_memorisees is None or self._en_fermeture:
             return
         connues = usage.sessions_par_onglet()
         for vue, identifiant in self._identifiants.items():
             if identifiant in connues:
                 self._conversations[vue] = connues[identifiant]
-        liste = [list(self._conversations[vue]) for vue in self._vues
-                 if vue in self._conversations]
+        liste = [[self.SESSION_KONSOLE, self._dossier_de_konsole(vue)]
+                 if vue in self._konsoles else list(self._conversations[vue])
+                 for vue in self._vues if vue in self._konsoles or vue in self._conversations]
         # Celles qu'un AUTRE dock portait a la reprise restent dans la liste : sans elles,
         # un second dock (lance par Dolphin quand le premier, occupe, n'a pas repondu a
         # temps) ecrasait la liste du premier par la sienne, et le premier plante, ses
@@ -2277,6 +2283,20 @@ class FenetreClaude(QMainWindow):
             self._ecrire_les_fermees(
                 [s for s in self._sessions_fermees() if s not in ouvertes])
             self._reglages.sync()
+
+    def _dossier_de_konsole(self, vue):
+        """[CLA-108] Le dossier courant du shell d'une Konsole (/proc/<pid>/cwd, meme compte
+        que le dock) ; illisible, ou dossier efface : celui de son ouverture. Rien d'autre
+        n'est garde : ni commande en vol, ni historique."""
+        pid = vue.pid_shell() if hasattr(vue, "pid_shell") else 0
+        if pid > 0:
+            try:
+                dossier = os.readlink("/proc/%d/cwd" % pid)
+            except OSError:
+                dossier = ""
+            if dossier and os.path.isdir(dossier):
+                return dossier      # pas dans _dossiers : un cd ne change pas son filtre [CLA-46]
+        return self._dossiers.get(vue) or self._dossier
 
     def _sujets_memorises(self):
         """[CLA-108] {session: sujet} de la cle `sujets_sessions` ; illisible : vide."""
@@ -2387,10 +2407,14 @@ class FenetreClaude(QMainWindow):
             entrees = []
         a_rouvrir = []
 
-        def retenir(entree, ignorees=()):
+        def retenir(entree, ignorees=(), du_dock=False):
             try:
                 session, dossier = entree
             except (TypeError, ValueError):
+                return None
+            if session == self.SESSION_KONSOLE:     # [CLA-108] plusieurs ; du dock seul
+                if du_dock:
+                    a_rouvrir.append([session, dossier])
                 return None
             if session and session not in ignorees \
                     and session not in (s for s, _ in a_rouvrir):
@@ -2398,7 +2422,7 @@ class FenetreClaude(QMainWindow):
             return session
 
         for entree in entrees:
-            retenir(entree)
+            retenir(entree, du_dock=True)
         fermees = self._sessions_fermees()
         importees = set()
         for entree in sessions_de_smartpythoneditor():
@@ -2416,8 +2440,17 @@ class FenetreClaude(QMainWindow):
         self._sessions_memorisees = a_rouvrir
         vivantes = usage.sessions_vivantes()
         sujets_gardes = self._sujets_memorises()
-        deja_ouvertes = []
+        deja_ouvertes, replis = [], []
         for session, dossier in a_rouvrir:
+            if session == self.SESSION_KONSOLE:
+                # [CLA-108] Invite neuve dans son dossier ; dossier disparu ou volume non monte :
+                # le dossier par defaut, et la barre d'etat le dit.
+                if not (isinstance(dossier, str) and os.path.isdir(dossier)):
+                    replis.append(str(dossier))
+                    dossier = None
+                if self.ouvrir_session(dossier, shell=True) is None:
+                    break
+                continue
             if session in vivantes:
                 deja_ouvertes.append(session)
                 self._reservees.append([session, dossier])
@@ -2433,9 +2466,15 @@ class FenetreClaude(QMainWindow):
             if sujet:
                 self._sujets[vue] = sujet
                 self._afficher_titre(vue, sujet)
+        messages = []
         if deja_ouvertes:
-            self.statusBar().showMessage(
-                "Déjà ouverte(s) ailleurs, non reprise(s) : %s" % ", ".join(deja_ouvertes))
+            messages.append("Déjà ouverte(s) ailleurs, non reprise(s) : %s"
+                            % ", ".join(deja_ouvertes))
+        if replis:
+            messages.append("Konsole rouverte dans le dossier par défaut, introuvable : %s"
+                            % ", ".join(replis))
+        if messages:
+            self.statusBar().showMessage(" ; ".join(messages))
 
     # ------------------------------------------------------------------ etats
 
