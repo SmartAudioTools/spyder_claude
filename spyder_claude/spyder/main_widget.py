@@ -82,7 +82,6 @@ from spyder_claude.defilement import BarreDefilementEmulee
 from spyder_claude.saisie import (TemoinDeSaisie, brouillon_en_cours, clavier_libre_pour,
                                   clavier_protege, etat_change, message_parti, prochain_rouge)
 from spyder_claude.mosaique import Mosaique
-from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
 from spyder_claude.spyder.translations import _
 
@@ -93,13 +92,6 @@ class PanneauClaude(PluginMainWidget):
     #: Ce qui est tape dans le shell a l'ouverture d'un onglet. Reglable par l'option
     #: `commande` de la section de configuration du greffon.
     COMMANDE_DEFAUT = "claude -r"
-
-    #: Dollars/heure a partir desquels le tachymetre d'une conversation est a fond.
-    #: Reglable par l'option `vitesse_maximale` de la section de configuration du
-    #: greffon. Mesure du 04/10/2026 sur 14 conversations actives (fichiers usage-*) :
-    #: 11 a 53 $/h, mediane ~24 $/h. Les 6 $/h poses avant toute mesure saturaient le
-    #: cadran des la premiere question ; 50 $/h laisse une question ordinaire a mi-course.
-    VITESSE_MAXIMALE_DEFAUT = 50.0
 
     #: Periode de relecture du registre d'etat, en millisecondes. Une demi-seconde : le
     #: hook, lui, ecrit puis arbitre en ~0,5 s (appels D-Bus + journalctl), donc sonder
@@ -139,17 +131,9 @@ class PanneauClaude(PluginMainWidget):
         #: quand le registre ne la connait pas (cf. _fond_demande).
         self._etats_osc = {}
         self._rouges = []    # vues passees en attente, pas encore servies ([AUD-20] FO11)
-        #: derniere vitesse de depense appliquee, par vue (centimes/heure, ou None) —
-        #: garde de changement, comme `_etats`, pour ne repeindre le tachymetre que
-        #: lorsque la valeur a reellement bouge.
-        self._dernieres_vitesses = {}
-        #: Moyenne glissante de la depense par onglet (cf. usage.Lisseur).
-        self._lisseur = usage.Lisseur()
         #: dernieres fenetres globales appliquees au bandeau (cf. usage.fenetres()).
         #: None tant qu'aucun battement n'a encore rien lu.
         self._dernieres_fenetres = None
-        #: le CoinDOnglet greffe sur chaque onglet, par vue — cf. _greffer_le_compteur.
-        self._coins = {}
         #: le bandeau de nouvelle session pose au-dessus du selecteur `claude -r`,
         #: par vue — retire des qu'une session reelle existe (cf. _poser_bandeau).
         self._bandeaux = {}
@@ -300,12 +284,6 @@ class PanneauClaude(PluginMainWidget):
         # a lieu au premier setColorScheme : un jeu ecrit apres coup ne serait jamais vu
         # (mesure du 26/07/2026, cf. konsole_view._dossier_declare).
         self._preparer_schemas_detat()
-
-        # L'echelle du tachymetre, posee des maintenant : la mosaique la memorise et la
-        # reapplique a chaque cellule creee (cf. Mosaique.poser_pleine_echelle) — poser une
-        # constante avant la premiere session evite le meme piege que les jeux de couleur
-        # ci-dessus, une valeur donnee apres coup a une seule cellule deja ouverte.
-        self._mosaique.poser_pleine_echelle(self.vitesse_maximale())
 
     def _preparer_schemas_detat(self):
         """Un jeu de couleurs par etat d'instance, derive de celui de l'IDE."""
@@ -657,22 +635,11 @@ class PanneauClaude(PluginMainWidget):
         Les poignees se teintent ICI, et non aux trois endroits qui appellent `disposer` :
         cette methode suit chacun d'eux, et un meme reglage ecrit trois fois devient faux a
         deux d'entre eux le jour ou il change.
-
-        MEME RAISON POUR LA VITESSE : `_appliquer_vitesse` n'est normalement rappelee que
-        lorsque `usage.Lisseur.vitesses()` rend une valeur DIFFERENTE de la derniere —
-        un garde de changement necessaire pour ne pas repeindre en pure perte a chaque
-        battement (cf. `_rafraichir_la_consommation`). Mais juste apres une bascule de
-        mode, la cellule de mosaique qui vient de naitre n'a JAMAIS recu la vitesse en
-        cours : la moyenne peut rester EXACTEMENT la meme d'un battement a l'autre (aucun
-        onglet sans echantillon neuf ne bouge plus d'un centime par heure), et le garde
-        supprimerait alors toute reapplication pendant longtemps — le cadran
-        resterait eteint alors qu'une vitesse est bel et bien connue.
         """
         self._mosaique.poser_couleur_poignees(
             self._habillage_cache.get("couleur_fond"))
         for vue in self._vues:
             self._appliquer_etat(vue, self._etats.get(vue))
-            self._appliquer_vitesse(vue, self._dernieres_vitesses.get(vue))
         # Les cellules renaissent a chaque `disposer` : leurs onglets de titre n'ont pas
         # encore la couleur du cadre de leur vue.
         if self._en_mosaique:
@@ -697,10 +664,10 @@ class PanneauClaude(PluginMainWidget):
         """Tout ce qui est indexe par la vue se purge ICI, en un seul endroit.
 
         Des dictionnaires plutot qu'un objet de session : ils sont lus a des rythmes
-        differents (les titres a chaque OSC, les etats et la vitesse a chaque battement du
+        differents (les titres a chaque OSC, les etats a chaque battement du
         registre) et aucun code n'a besoin de tous a la fois. Ce qui compte est qu'ils se
         vident ensemble — une vue oubliee d'un seul cote laisserait un identifiant fantome
-        dans le registre, donc une couleur ou une vitesse posee sur un onglet detruit.
+        dans le registre, donc une couleur posee sur un onglet detruit.
         """
         if vue in self._vues:
             self._vues.remove(vue)
@@ -714,23 +681,12 @@ class PanneauClaude(PluginMainWidget):
         self._etats_osc.pop(vue, None)
         if vue in self._rouges:
             self._rouges.remove(vue)
-        self._dernieres_vitesses.pop(vue, None)
         self._conversations.pop(vue, None)
         # Le bandeau de nouvelle session est enfant de la vue, detruit avec elle : seul
         # le dictionnaire se purge. Le minuteur de relance, lui, a le panneau pour
         # parent — on l'arrete explicitement.
         self._bandeaux.pop(vue, None)
         self._arreter_relance(vue)
-        # ⚠ `deleteLater()`, PAS SEULEMENT `pop` : fermer un onglet ne detruit QUE son
-        # widget de page. `TabBar.tabRemoved` (spyder/widgets/tabs.py) renumerote les
-        # boutons des onglets restants mais ne detruit jamais celui de l'onglet ferme —
-        # sans cet appel, le CoinDOnglet (et le Compteur, et la croix Spyder reparentee
-        # dedans) restait un enfant orphelin de la barre d'onglets a chaque fermeture,
-        # en mode onglets. `_rafraichir_les_compteurs` le fait deja symetriquement quand
-        # un glisser-deposer remplace un CoinDOnglet par un autre.
-        coin = self._coins.pop(vue, None)
-        if coin is not None:
-            coin.deleteLater()
 
 
 
@@ -1005,23 +961,13 @@ class PanneauClaude(PluginMainWidget):
         A APPELER TANT QUE LES ONGLETS SONT AFFICHES : en mosaique la barre est cachee et
         ses boutons n'ont plus de geometrie a jour.
 
-        ⚠ LECTURE DIRECTE PAR `tabButton`, PAS PAR GEOMETRIE — DIVERGENCE DELIBEREE d'avec
-        le panneau jumeau spyder_konsole (qui n'a pas de tachymetre : SON
-        heuristique par geometrie reste correcte, et n'a PAS a etre corrigee la-bas). Une
-        premiere version cherchait la croix par geometrie
-        (`rect.contains(bouton.geometry().center())`) : une fois la croix reparentee DANS
-        un CoinDOnglet (cf. _greffer_le_compteur), sa geometrie devient relative a ce
-        conteneur et non plus a la barre d'onglets — la recherche comparait alors deux
-        reperes differents, ne trouvait plus rien, et la mosaique gardait en silence la
-        taille de croix du style Qt.
+        Lecture par `tabButton`, et non par geometrie comme dans le panneau jumeau
+        spyder_konsole : meme resultat, sans comparaison de reperes.
         """
         barre = self._onglets.tabBar()
         if not barre.count():
             return
-        widget = barre.tabButton(0, QTabBar.RightSide)
-        if widget is None:
-            return
-        bouton = widget.croix() if isinstance(widget, CoinDOnglet) else widget
+        bouton = barre.tabButton(0, QTabBar.RightSide)
         if bouton is None:
             return
         self._mosaique.poser_geometrie_croix(bouton.width(), bouton.height())
@@ -1084,11 +1030,6 @@ class PanneauClaude(PluginMainWidget):
     def commande_claude(self):
         """Ce qu'on tape dans le shell une fois ouvert."""
         return self.get_conf("commande", self.COMMANDE_DEFAUT) or self.COMMANDE_DEFAUT
-
-    def vitesse_maximale(self):
-        """Pleine echelle du tachymetre, en dollars/heure."""
-        return (self.get_conf("vitesse_maximale", self.VITESSE_MAXIMALE_DEFAUT)
-               or self.VITESSE_MAXIMALE_DEFAUT)
 
     def identifiant_de(self, vue):
         """L'identifiant de session d'une vue. Publique : sert aux tests et au diagnostic."""
@@ -1648,31 +1589,21 @@ class PanneauClaude(PluginMainWidget):
         self._rafraichir_la_consommation()
 
     def _rafraichir_la_consommation(self):
-        """Les deux jauges globales, et la vitesse de chaque conversation.
+        """Les jauges globales de consommation.
 
         Sur le MEME battement que les etats — c'est la source (claude-statusline.sh) qui
         publie les deux registres (cf. usage.py), pas de raison d'en sonder un plus vite
         que l'autre.
 
         GARDE DE CHANGEMENT, comme `_appliquer_etat` en a deja un pour les etats : sans
-        lui, ce battement de 500 ms redessinerait le bandeau et chaque tachymetre deux
-        fois par seconde EN PERMANENCE, meme quand rien n'a change.
+        lui, ce battement de 500 ms redessinerait le bandeau deux fois par seconde EN PERMANENCE, meme quand rien n'a change.
         """
-        self._rafraichir_les_compteurs()
-
         fenetres = usage.fenetres()
         if fenetres != self._dernieres_fenetres:
             self._dernieres_fenetres = fenetres
             self._bandeau.poser_fenetres(fenetres)
 
         self._memoriser_les_sessions()
-
-        vitesses = self._lisseur.vitesses()
-        for vue, identifiant in list(self._identifiants.items()):
-            valeur = vitesses.get(identifiant)
-            if valeur != self._dernieres_vitesses.get(vue):
-                self._dernieres_vitesses[vue] = valeur
-                self._appliquer_vitesse(vue, valeur)
 
     #: Cle de configuration des conversations a rouvrir : [[session_id, dossier], ...].
     CLE_SESSIONS = "sessions_ouvertes"
@@ -1683,7 +1614,7 @@ class PanneauClaude(PluginMainWidget):
         Demande de l'utilisateur (04/10/2026) : rouvrir au demarrage de Spyder les
         sessions ouvertes a sa fermeture — « ou de son plantage ». D'ou l'ecriture A
         CHAQUE CHANGEMENT, sur ce battement, et non a la fermeture : un plantage n'en
-        laisse pas le temps. Garde de changement, comme pour les vitesses : rien ne
+        laisse pas le temps. Garde de changement : rien ne
         s'ecrit tant que rien ne bouge.
 
         La fermeture de Spyder n'efface donc rien, et c'est voulu : `on_close` arrete ce
@@ -1730,89 +1661,6 @@ class PanneauClaude(PluginMainWidget):
         self._sessions_memorisees = a_rouvrir
         for session, dossier in a_rouvrir:
             self.ouvrir_terminal(dossier, conversation=session)
-
-    def _appliquer_vitesse(self, vue, valeur):
-        """Le tachymetre de l'onglet ET celui de la cellule de mosaique.
-
-        LES DEUX EXISTENT EN PERMANENCE — chaque cellule POSSEDE le sien (cf.
-        mosaique.Cellule), et chaque onglet porte le sien des que `_greffer_le_compteur`
-        est passe dessus — donc nourris ENSEMBLE, sans se soucier du mode d'affichage
-        courant. `poser_vitesse` de la mosaique est un no-op si `vue` n'a pas de cellule.
-        """
-        self._mosaique.poser_vitesse(vue, valeur)
-        coin = self._coins.get(vue)
-        if coin is not None:
-            coin.poser_vitesse(valeur)
-
-    def _rafraichir_les_compteurs(self):
-        """Greffe (ou regreffe) le tachymetre sur chaque onglet ouvert.
-
-        IDEMPOTENT ET REJOUE A CHAQUE BATTEMENT, pas seulement a l'ouverture d'une
-        session : Spyder installe une croix de fermeture TOUTE NEUVE des qu'un onglet est
-        deplace a la souris (`setMovable(True)` sur `self._onglets` + `Tabs.move_tab` qui
-        fait `removeTab` puis `insertTab`, ce qui redeclenche `TabBar.tabInserted`) — un
-        greffon pose une seule fois a l'ouverture disparaitrait alors en silence au
-        premier glisser-deposer.
-        """
-        for index in range(self._onglets.count()):
-            vue = self._onglets.widget(index)
-            if vue not in self._vues:
-                continue  # l'onglet d'attente : rien a greffer
-            coin = self._greffer_le_compteur(index)
-            if coin is None:
-                continue
-            ancien = self._coins.get(vue)
-            if ancien is not coin:
-                if ancien is not None:
-                    # Croix NEUVE posee par Spyder sur un onglet reste en place :
-                    # l'ancien conteneur est orphelin, et vivant — un coin detruit par
-                    # Qt a deja quitte `_coins` (cf. `_retirer_le_coin`).
-                    ancien.deleteLater()
-                self._coins[vue] = coin
-                coin.destroyed.connect(
-                    lambda *_, vue=vue, coin=coin: self._retirer_le_coin(vue, coin))
-            coin.poser_pleine_echelle(self.vitesse_maximale())
-
-    def _retirer_le_coin(self, vue, coin):
-        """`_coins` ne garde JAMAIS un coin detruit : c'est lui qui se retire, a sa mort.
-
-        ⚠ `QTabBar.removeTab` DETRUIT LUI-MEME (deleteLater) les boutons de l'onglet
-        retire. Le passage en mosaique, qui retire tous les onglets, et le
-        glisser-deposer (`Tabs.move_tab` : removeTab puis insertTab) tuent donc des
-        coins sans passer par ce panneau. Tant que `_coins` gardait leur reference,
-        `_appliquer_vitesse` et `_oublier` levaient « Internal C++ object already
-        deleted » — en mosaique a chaque changement de vitesse, rien n'y regreffant
-        (trace du 04/10/2026). Un `try/except` autour de chaque usage (premiere
-        rustine, 31/07/2026, sur le seul `deleteLater`) laissait la reference perimee
-        en place pour l'usage suivant.
-
-        `is coin` : un coin NEUF peut deja avoir pris la place quand l'ancien meurt.
-        """
-        if self._coins.get(vue) is coin:
-            del self._coins[vue]
-
-    def _greffer_le_compteur(self, index):
-        """Remplace le widget RightSide de l'onglet `index` par [croix][Compteur].
-
-        Retourne le CoinDOnglet en place (existant ou tout juste cree), ou None si
-        l'onglet n'a pas de croix a cet index (l'onglet d'attente : rien a greffer).
-
-        ⚠ ORDRE IMPERATIF, cf. spyder_claude/spyder/onglet_compteur.py — `setTabButton`
-        D'ABORD, `adopter_la_croix` APRES : dans l'autre ordre, Qt masquerait la croix
-        d'origine a l'interieur d'un conteneur pas encore installe (Qt masque le widget
-        precedemment assigne a ce slot des qu'on en installe un nouveau, quel que soit
-        son parent au moment de l'appel).
-        """
-        barre = self._onglets.tabBar()
-        actuel = barre.tabButton(index, QTabBar.RightSide)
-        if isinstance(actuel, CoinDOnglet):
-            return actuel
-        if actuel is None:
-            return None
-        coin = CoinDOnglet(barre, actuel)
-        barre.setTabButton(index, QTabBar.RightSide, coin)
-        coin.adopter_la_croix(actuel)
-        return coin
 
     def _fond_demande(self, vue, couleur):
         """La session a demande une couleur de fond (OSC 11) : la traduire en etat.

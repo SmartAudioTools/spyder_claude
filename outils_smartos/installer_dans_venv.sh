@@ -88,20 +88,19 @@ if [ "$SANS_TESTS" = false ]; then
   python3 "$PLUGIN_DIR/tests/test_etat_instances.py" \
     || { echo "ERREUR : les tests du registre d'etat echouent." >&2; exit 1; }
   # 1 bis. Le protocole de consommation partage avec claude-statusline.sh : meme nature,
-  #    Python pur (31/07/2026 — jauges et tachymetres du panneau).
+  #    Python pur (31/07/2026 — jauges du panneau).
   python3 "$PLUGIN_DIR/tests/test_usage.py" \
     || { echo "ERREUR : les tests du registre de consommation echouent." >&2; exit 1; }
   # 2. La mosaique : offscreen, sans Spyder ni moteur de terminal.
   QT_QPA_PLATFORM=offscreen "$SPYDER_PYTHON" "$PLUGIN_DIR/tests/test_mosaique.py" \
     || { echo "ERREUR : les tests de la mosaique echouent." >&2; exit 1; }
-  # 2 bis. Les widgets de consommation (cadran, bande des jauges) : offscreen, sans
+  # 2 bis. Les widgets de consommation (bande des jauges) : offscreen, sans
   #    Spyder — meme discipline que la mosaique.
   QT_QPA_PLATFORM=offscreen "$SPYDER_PYTHON" "$PLUGIN_DIR/tests/test_compteurs.py" \
     || { echo "ERREUR : les tests des widgets de consommation echouent." >&2; exit 1; }
   # 2 ter. LE PANNEAU LUI-MEME, monte hors de Spyder. Ce banc n'existait pas avant le
   #    31/07/2026, et son absence avait laisse passer quatre defauts muets (cf. son
-  #    en-tete). C'est le seul qui eprouve la classe qui assemble tout le reste — y
-  #    compris, depuis le meme jour, la greffe du tachymetre sur un vrai onglet Spyder.
+  #    en-tete). C'est le seul qui eprouve la classe qui assemble tout le reste.
   QT_QPA_PLATFORM=offscreen "$SPYDER_PYTHON" "$PLUGIN_DIR/tests/test_panneau.py" \
     || { echo "ERREUR : les tests du panneau echouent." >&2; exit 1; }
   # 3. Les jeux de couleurs d'etat, vus par le MOTEUR : c'est le point ou le dispositif

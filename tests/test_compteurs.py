@@ -28,64 +28,6 @@ from spyder_claude import compteurs  # noqa: E402
 APPLICATION = QApplication.instance() or QApplication(sys.argv)
 
 
-class TestCompteur(unittest.TestCase):
-
-    def _cadran(self, cote=18):
-        cadran = compteurs.Compteur()
-        cadran.resize(cote, cote)
-        return cadran
-
-    def test_le_compteur_se_dessine_sans_lever_a_vide(self):
-        cadran = self._cadran()
-        cadran.poser_valeur(None)
-        cadran.grab()  # ne doit pas lever
-
-    def test_le_compteur_se_dessine_sans_lever_a_zero(self):
-        cadran = self._cadran()
-        cadran.poser_valeur(0)
-        cadran.grab()
-
-    def test_rien_nest_dessine_a_larret(self):
-        """Demande de l'utilisateur, 04/10/2026 : « il devrait etre invisible quand la
-        vitesse est a zero, pour ne pas poluer l'affichage pour rien ». Ni a zero, ni sans
-        mesure : pas meme la piste grise."""
-        for valeur in (None, 0):
-            cadran = self._cadran()
-            cadran.poser_valeur(valeur)
-            image = cadran.grab().toImage()
-            fond = image.pixel(0, 0)
-            self.assertTrue(all(image.pixel(x, y) == fond
-                                for x in range(image.width()) for y in range(image.height())),
-                            "quelque chose est peint a %r" % (valeur,))
-
-    def test_le_compteur_se_dessine_sans_lever_a_mi_course(self):
-        cadran = self._cadran()
-        cadran.poser_pleine_echelle(6.0)
-        cadran.poser_valeur(300)  # 3,00 $/h sur une echelle a 6,00 $/h
-        cadran.grab()
-
-    def test_le_compteur_se_dessine_sans_lever_au_plein(self):
-        cadran = self._cadran()
-        cadran.poser_pleine_echelle(6.0)
-        cadran.poser_valeur(600)
-        cadran.grab()
-
-    def test_le_compteur_se_dessine_sans_lever_au_dela_du_plein(self):
-        """Une conversation qui s'emballe peut depasser l'echelle : le cadran doit
-        rester a fond, pas s'etendre hors de son cercle."""
-        cadran = self._cadran()
-        cadran.poser_pleine_echelle(6.0)
-        cadran.poser_valeur(3 * 600)
-        cadran.grab()
-
-    def test_le_compteur_se_dessine_sans_lever_a_taille_nulle(self):
-        """Un widget pas encore mis en page (largeur/hauteur a 0) ne doit pas diviser
-        par zero dans le calcul de la piste."""
-        cadran = compteurs.Compteur()
-        cadran.poser_valeur(100)
-        cadran.grab()
-
-
 class TestBandeauUsage(unittest.TestCase):
 
     def _bande(self, largeur=200):

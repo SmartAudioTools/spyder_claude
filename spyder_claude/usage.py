@@ -42,17 +42,6 @@ from spyder_claude import etat_instances
 #: Prefixe des fichiers d'usage, distinct de "inst-" (etat_instances) dans le meme dossier.
 PREFIXE = "usage-"
 
-#: Duree (s) sur laquelle le panneau moyenne la depense pour le tachymetre.
-#: CU_VITESSE, calculee par claude-statusline.sh sur la derniere minute, ne sert plus a
-#: l'aiguille : une minute qui contient une reponse vaut 20 a 60 $/h, la suivante 0, et
-#: l'aiguille ne connaissait que ces deux positions (« le tachimetre semble etre toujours a
-#: 0 ou 100% sans valeurs intermediaires », utilisateur, 11/10/2026). Cf. `Lisseur`.
-FENETRE_LISSAGE = 300
-
-#: Denominateur minimal (s) de la moyenne : deux echantillons a quelques secondes d'ecart,
-#: juste apres l'ouverture, donneraient sinon une vitesse enorme.
-DUREE_MIN = 60
-
 #: Au-dela de cette duree (s) sans nouvel echantillon pour les jauges globales, la valeur
 #: reste affichee mais ESTOMPEE plutot que masquee : un chiffre date est un plancher connu,
 #: une absence n'en est pas un. C'est au widget de lire ce seuil sur le champ "age" retourne
@@ -83,8 +72,7 @@ def _lire_usages(dossier=None):
     tests/test_usage.py::test_le_fichier_n_est_pas_execute).
     """
     dossier = dossier or etat_instances.dossier_etat()
-    # Un battement du dock appelle cette lecture 4 fois (fenetres, sessions_par_onglet x2,
-    # Lisseur) : 35 fichiers ouverts et 35 kill chacune, dans le fil GUI (12/11/2026). Meme
+    # Un battement du dock appelle cette lecture 3 fois (fenetres, sessions_par_onglet x2) : 35 fichiers ouverts et 35 kill chacune, dans le fil GUI (12/11/2026). Meme
     # dossier, meme mtime (le mv de claude-statusline.sh le change) et moins de FRAICHEUR s :
     # le resultat precedent vaut encore. Le dict rendu n'est jamais modifie par les appelants.
     try:
@@ -115,7 +103,7 @@ def _lire_usages(dossier=None):
 
 
 #: Duree de validite du dernier `_lire_usages` (s) : sous le battement de 500 ms du dock,
-#: au-dessus de la duree d'un battement - les 4 lectures d'un meme battement n'en font qu'une.
+#: au-dessus de la duree d'un battement - les lectures d'un meme battement n'en font qu'une.
 FRAICHEUR = 0.25
 _CACHE = [None, 0.0, None]
 
@@ -154,67 +142,6 @@ def fenetres(dossier=None, maintenant=None):
         if valeur is not None:
             del valeur["_horodatage"]
     return meilleur
-
-
-class Lisseur:
-    """La vitesse de depense par onglet, MOYENNEE sur FENETRE_LISSAGE.
-
-    Tient l'historique (horodatage, CU_CENTIMES) de chaque onglet, puisque le registre ne
-    garde que le dernier echantillon. La vitesse est la depense entre l'echantillon
-    d'ancrage — le plus recent qui date d'au moins FENETRE_LISSAGE — et le dernier, divisee
-    par le temps ecoule jusqu'a MAINTENANT : une conversation qui se tait voit donc son
-    aiguille redescendre d'elle-meme, sans regle de decroissance a part.
-
-    Le cout cumule qui BAISSE (/clear, nouvelle session dans l'onglet) repart d'un
-    historique vide : on ne sait pas ce qui a ete depense entre les deux. Un onglet sans
-    deux echantillons rend None (non mesurable), jamais 0.
-
-    Ecarte : moyenner CU_VITESSE elle-meme. Ses valeurs sont deja des moyennes sur des
-    intervalles inegaux (60 s au moins, bien plus pour une session au repos), et leur
-    moyenne arithmetique ne serait pas une depense par heure.
-    """
-
-    def __init__(self):
-        self._historiques = {}
-
-    def vitesses(self, dossier=None, maintenant=None):
-        """{identifiant d'onglet (CU_PANE): centimes/heure, ou None si non mesurable}.
-
-        Ignore les sessions sans CU_PANE (hors panneau Spyder) : elles comptent pour les
-        fenetres globales, mais n'ont pas d'onglet a colorer.
-        """
-        maintenant = maintenant if maintenant is not None else time.time()
-        resultat = {}
-        for valeurs in _lire_usages(dossier).values():
-            pane = valeurs.get("CU_PANE") or ""
-            if not pane:
-                continue
-            resultat[pane] = self._moyenne(
-                pane, _entier(valeurs.get("CU_HORODATAGE"), 0),
-                _entier(valeurs.get("CU_CENTIMES"), -1), maintenant)
-        for pane in list(self._historiques):
-            if pane not in resultat:
-                del self._historiques[pane]
-        return resultat
-
-    def _moyenne(self, pane, horodatage, centimes, maintenant):
-        if centimes < 0 or horodatage <= 0:
-            self._historiques.pop(pane, None)
-            return None
-        historique = self._historiques.setdefault(pane, [])
-        if historique and centimes < historique[-1][1]:
-            historique.clear()
-        if not historique or horodatage > historique[-1][0]:
-            historique.append((horodatage, centimes))
-        # Garde UN echantillon au-dela de la fenetre : c'est lui l'ancrage.
-        limite = maintenant - FENETRE_LISSAGE
-        while len(historique) > 1 and historique[1][0] <= limite:
-            historique.pop(0)
-        if len(historique) < 2:
-            return None
-        (debut, cout_debut), (_, cout_fin) = historique[0], historique[-1]
-        duree = max(maintenant - debut, DUREE_MIN)
-        return (cout_fin - cout_debut) * 3600.0 / duree
 
 
 def sessions_par_onglet(dossier=None):

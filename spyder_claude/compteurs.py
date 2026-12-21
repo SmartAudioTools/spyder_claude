@@ -1,11 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Les widgets de consommation du panneau Claude.
+"""La jauge de consommation du panneau Claude, nourrie depuis usage.py : elle ne devine
+ni n'estime rien.
 
-Deux widgets, tous deux nourris depuis usage.py, aucun des deux ne devine ni n'estime :
-
-  Compteur      le tachymetre d'une conversation — vitesse de depense en $/heure, cadran
-                circulaire style compte-tours de voiture, le remplissage virant du vert
-                au rouge avec la vitesse.
   BandeauUsage  la jauge globale de la fenetre de 7 jours, sur toute la largeur — le VRAI
                 pourcentage du compte tel que Anthropic le calcule.
 
@@ -14,7 +10,6 @@ des couleurs fixes — meme discipline que mosaique.py, pour rester instanciable
 testable (grab()) sans Spyder installe.
 """
 
-import math
 import time
 from datetime import datetime
 
@@ -60,30 +55,6 @@ def eclaircir(couleur, force=0.15):
                   round(couleur.blue() * (1 - force) + 255 * force))
 
 
-#: Echelle verte -> orange -> rouge du remplissage du tachymetre.
-_ECHELLE = [
-    (0.00, (76, 175, 80)),    # vert
-    (0.67, (255, 152, 0)),    # orange
-    (1.00, (211, 47, 47)),    # rouge
-]
-
-
-def couleur_echelle(position):
-    """Couleur a `position` (0..1) sur l'echelle verte -> orange -> rouge.
-
-    Meme principe que ECHELLE_THERMIQUE de profile_results.py (interpolation lineaire
-    canal par canal), copie plutot qu'importe — les deux greffons ne se dependent pas
-    l'un de l'autre pour douze lignes.
-    """
-    position = max(0.0, min(1.0, position))
-    for (debut, (r1, v1, b1)), (fin, (r2, v2, b2)) in zip(_ECHELLE, _ECHELLE[1:]):
-        if position <= fin:
-            t = (position - debut) / (fin - debut)
-            return QColor(int(r1 + (r2 - r1) * t), int(v1 + (v2 - v1) * t),
-                          int(b1 + (b2 - b1) * t))
-    return QColor(*_ECHELLE[-1][1])
-
-
 def couleur_seuil(valeur, orange, rouge):
     """Trois paliers NETS, pas un degrade : vert en dessous de `orange`, orange entre
     `orange` et `rouge`, rouge au-dela.
@@ -127,100 +98,6 @@ def _rayon_cadre_defaut():
         except Exception:
             _rayon_cadre = 4
     return _rayon_cadre
-
-
-class Compteur(QWidget):
-    """Le tachymetre d'une conversation : vitesse de depense en $/heure.
-
-    Dessine en FRACTION DU CANEVAS (meme esprit que spyder_window_controls/spyder/
-    widgets.py) : une seule geometrie, quelle que soit la taille posee par l'appelant —
-    un onglet et une cellule de mosaique lui donnent chacun la leur.
-
-    `None` (non mesurable — moins de deux echantillons, ou juste apres un /clear) ne
-    dessine ni remplissage ni aiguille : un cadran ETEINT, jamais une vitesse nulle qui
-    rassurerait a tort.
-    """
-
-    #: Angle de depart et etendue du cadran, en degres Qt (0° = 3 h, sens antihoraire
-    #: positif). 225 -> -45 en balayant par le HAUT sur 270°, trou de 90° en bas : la
-    #: forme d'un compte-tours de voiture.
-    ANGLE_DEBUT = 225
-    ETENDUE = -270
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        #: Centimes/heure, ou None = non mesurable.
-        self._valeur = None
-        #: Centimes/heure. 5000 = 50 $/h, repli avant que le panneau ne pose la vraie
-        #: valeur de get_conf("vitesse_maximale").
-        self._pleine_echelle = 5000.0
-
-    def poser_valeur(self, valeur):
-        """`valeur` en centimes/heure, ou None. Ne repeint que si la valeur a change."""
-        if valeur != self._valeur:
-            self._valeur = valeur
-            self.update()
-
-    def poser_pleine_echelle(self, dollars_par_heure):
-        centimes = max(1.0, dollars_par_heure * 100.0)
-        if centimes != self._pleine_echelle:
-            self._pleine_echelle = centimes
-            self.update()
-
-    def sizeHint(self):
-        return QSize(18, 18)
-
-    @staticmethod
-    def _couleur_piste():
-        try:
-            from spyder.utils.palette import SpyderPalette
-            return QColor(SpyderPalette.COLOR_BACKGROUND_4)
-        except Exception:
-            return QColor(90, 90, 90)
-
-    def paintEvent(self, event):  # noqa: N802 - API Qt
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        # INVISIBLE A L'ARRET (demande de l'utilisateur, 04/10/2026 : « il devrait etre
-        # invisible quand la vitesse est a zero, pour ne pas poluer l'affichage pour
-        # rien »). Rien n'est peint, mais le widget garde sa place : le masquer ferait
-        # sauter la largeur de l'onglet et la croix a chaque question qui commence ou finit.
-        if self._valeur is None or self._valeur <= 0:
-            return
-        zone = self.contentsRect()  # cf. mosaique.dimensionner_compteur
-        cote = min(zone.width(), zone.height())
-        if cote <= 0:
-            return
-        marge = cote * 0.10
-        rect = QRectF(zone.x() + marge, zone.y() + marge, cote - 2 * marge, cote - 2 * marge)
-        epaisseur = max(1.0, cote * 0.16)
-
-        stylo = QPen(self._couleur_piste())
-        stylo.setWidthF(epaisseur)
-        stylo.setCapStyle(Qt.FlatCap)
-        painter.setPen(stylo)
-        painter.drawArc(rect, self.ANGLE_DEBUT * 16, self.ETENDUE * 16)
-
-        # Plus de zone rouge permanente dans la piste (04/10/2026, « le rouge ne devrait
-        # pas s'afficher par defaut ») : le rouge ne vient que du remplissage, a haut regime.
-
-        proportion = max(0.0, min(1.0, self._valeur / self._pleine_echelle))
-
-        stylo.setColor(couleur_echelle(proportion))
-        stylo.setWidthF(epaisseur)
-        painter.setPen(stylo)
-        painter.drawArc(rect, self.ANGLE_DEBUT * 16, round(self.ETENDUE * proportion * 16))
-
-        angle = math.radians(self.ANGLE_DEBUT + self.ETENDUE * proportion)
-        centre = rect.center()
-        rayon = rect.width() / 2.0 - epaisseur / 2.0
-        pointe = QPointF(centre.x() + rayon * math.cos(angle),
-                         centre.y() - rayon * math.sin(angle))  # Qt : Y croit vers le bas
-        stylo.setColor(self.palette().windowText().color())
-        stylo.setWidthF(max(1.0, cote * 0.06))
-        painter.setPen(stylo)
-        painter.drawLine(centre, pointe)
 
 
 def fraction_ecoulee(fenetre, duree_s, maintenant=None):

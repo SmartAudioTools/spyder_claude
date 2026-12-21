@@ -158,17 +158,17 @@ class TestOuverture(Banc):
         self.assertEqual(vue.envois, ["clear; cat\n"])
         self.assertEqual(f._onglets.count(), 1)
 
-    def test_le_coin_d_onglet_ferme_son_propre_onglet(self):
+    def test_la_croix_d_onglet_ferme_son_propre_onglet(self):
         """La croix retrouve SON onglet, meme apres une fermeture qui decale les index."""
         f = self.fenetre()
         a, b, c = f.ouvrir_session(), f.ouvrir_session(), f.ouvrir_session()
         barre = f._onglets.tabBar()
-        f._fermer_par_coin(barre.tabButton(2, QTabBar.RightSide))
+        f._fermer_par_croix(barre.tabButton(2, QTabBar.RightSide))
         self.assertEqual(c.arrets, [False])
         self.assertEqual((a.arrets, b.arrets), ([], []))
         c.terminer()
         self.assertEqual(f.sessions(), [a, b])
-        f._fermer_par_coin(barre.tabButton(1, QTabBar.RightSide))
+        f._fermer_par_croix(barre.tabButton(1, QTabBar.RightSide))
         self.assertEqual(b.arrets, [False])
 
     def test_jamais_zero_session(self):
@@ -191,7 +191,7 @@ class TestOuverture(Banc):
 
 class TestMosaique(Banc):
 
-    def test_aller_retour_garde_les_sessions_et_leurs_coins(self):
+    def test_aller_retour_garde_les_sessions_et_leurs_croix(self):
         f = self.fenetre()
         vues = [f.ouvrir_session() for _ in range(3)]
         f.basculer_mosaique(True)
@@ -204,8 +204,21 @@ class TestMosaique(Banc):
         for index in range(3):
             self.assertIsNotNone(f._onglets.tabBar().tabButton(index, QTabBar.RightSide))
 
-    def test_aller_retour_garde_les_memes_coins(self):
-        # 13/11/2026 : les onglets et leurs coins [tachymetre][croix] restent pendant la
+    def test_l_onglet_ne_reserve_que_la_place_de_la_croix(self):
+        """[CLA-116] « enlever les jauges des barres de titre [...] ça prend de la place pour
+        rien » (le professeur, 21/12/2026). Echoue sans le retrait : coin de 34 px."""
+        f = self.fenetre()
+        f.ouvrir_session()
+        f.ouvrir_session()
+        barre = f._onglets.tabBar()
+        croix = barre.tabButton(0, QTabBar.RightSide)
+        self.assertEqual((croix.width(), croix.height()), (18, 22))
+        self.assertEqual((croix.sizeHint().width(), croix.sizeHint().height()), (18, 22))
+        croix.click()                       # et elle ferme SON onglet
+        self.assertEqual([vue.arrets for vue in f.sessions()], [[False], []])
+
+    def test_aller_retour_garde_les_memes_croix(self):
+        # 13/11/2026 : les onglets et leurs croix restent pendant la
         # mosaique au lieu d'etre detruits puis recrees a chaque bascule.
         f = self.fenetre()
         for _ in range(3):
@@ -768,7 +781,7 @@ class TestReprise(Banc):
         f.demarrer()
         fermee, gardee = f.sessions()
         self.assertEqual(fermee.envois, ["clear; cat -r de-spyder\n"])
-        f._fermer_par_coin(f._onglets.tabBar().tabButton(0, QTabBar.RightSide))
+        f._fermer_par_croix(f._onglets.tabBar().tabButton(0, QTabBar.RightSide))
         fermee.terminer()
         self.assertEqual(f._sessions_fermees(), ["de-spyder"])
         f.close()
@@ -1028,7 +1041,7 @@ class TestRendu(Banc):
         self.assertLess(barre.tabRect(0).height(), barre.fontMetrics().height() + 2 * 4 + 12)
         # La croix centree dans SON bouton : la marge de la feuille la decalait de 6 px vers le
         # bas sans changer la geometrie du bouton, d'ou une mesure sur les pixels peints.
-        image = barre.tabButton(0, QTabBar.RightSide).croix().grab().toImage()
+        image = barre.tabButton(0, QTabBar.RightSide).grab().toImage()
         fond = image.pixel(0, 0)
         lignes = [y for y in range(image.height())
                   if any(image.pixel(x, y) != fond for x in range(image.width()))]
@@ -1145,7 +1158,7 @@ class TestKonsole(Banc):
         f, depot, claude, konsole = self._avec_une_konsole()
         konsole.pids = (0, 0)                        # pas de /proc : le dossier d'ouverture
         self.statusline(os.getpid(), f.identifiant_de(claude), "abc-123", depot)
-        f.relire_le_registre()                       # etats, sujets, vitesses, memorisation
+        f.relire_le_registre()                       # etats, sujets, memorisation
         konsole.sig_sortie.emit()
         f.relire_le_registre()
         self.assertEqual(json.loads(f._reglages.value("sessions_ouvertes")),

@@ -50,7 +50,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from qtpy.QtCore import QEvent, QPointF, Qt, Signal  # noqa: E402
-from qtpy.QtGui import QEnterEvent  # noqa: E402
 from qtpy.QtWidgets import QApplication, QTabBar, QVBoxLayout, QWidget  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -58,7 +57,6 @@ APP = QApplication.instance() or QApplication([])
 from spyder_claude import etat_instances, usage  # noqa: E402
 from spyder_claude.defilement import BarreDefilementEmulee  # noqa: E402
 from spyder_claude.spyder.main_widget import PanneauClaude  # noqa: E402
-from spyder_claude.spyder.onglet_compteur import CoinDOnglet  # noqa: E402
 
 # Monter plusieurs panneaux dans le meme processus fait rouspeter le registre de Spyder :
 # chaque instance reenregistre ses boutons sous les memes identifiants. C'est attendu ici —
@@ -267,8 +265,7 @@ class TestListeDesSessions(unittest.TestCase):
         self.assertNotIn(fond(1), {QColor(c).name()
                                    for c in etat_instances.COULEURS.values() if c})
         # La croix de fermeture ne garde pas son carre gris sur l'onglet teinte.
-        bouton = barre.tabButton(0, QTabBar.RightSide)
-        croix = bouton.croix() if hasattr(bouton, "croix") else bouton
+        croix = barre.tabButton(0, QTabBar.RightSide)
         from spyder.utils.palette import SpyderPalette
         gris = {QColor(c).name() for c in (SpyderPalette.COLOR_BACKGROUND_4,
                                            SpyderPalette.COLOR_BACKGROUND_5)}
@@ -936,18 +933,6 @@ class TestRegistreDetat(FauxRegistre):
         pid = os.getpid() if pid is None else pid
         usage.deposer_usage(pid, cles, dossier=self.dossier)
 
-    def _premier_echantillon(self, pane):
-        """Ancrage de la moyenne glissante (usage.Lisseur) : 0 centime, il y a 360 s."""
-        self._declarer_usage(CU_PANE=pane, CU_CENTIMES=0,
-                             CU_HORODATAGE=int(time.time()) - 360)
-        self.p.relire_le_registre()
-
-    def _second_echantillon(self, pane):
-        """50 centimes de plus en 360 s : 500 centimes/heure."""
-        self._declarer_usage(CU_PANE=pane, CU_CENTIMES=50,
-                             CU_HORODATAGE=int(time.time()))
-        self.p.relire_le_registre()
-
     def test_relire_le_registre_alimente_le_bandeau(self):
         """Le lecteur doit etre BRANCHE, pas seulement ecrit : preuve que
         `relire_le_registre` appelle bien `usage.fenetres()` et pousse le resultat au
@@ -961,35 +946,6 @@ class TestRegistreDetat(FauxRegistre):
         fenetres = self.p._bandeau._fenetres
         self.assertEqual(fenetres["cinq_heures"]["pct"], 74)
         self.assertEqual(fenetres["sept_jours"]["pct"], 41)
-
-    def test_relire_le_registre_alimente_le_tachymetre_de_la_cellule(self):
-        """Meme preuve que ci-dessus, cote vitesse par conversation — via la mosaique,
-        seul support existant tant que le greffon d'onglet n'est pas encore branche."""
-        vue = self._session("aaa")
-        self._premier_echantillon("aaa")
-        self.p._passer_en_mosaique()
-        self._second_echantillon("aaa")
-        cellule = self.p._mosaique.cellule_de(vue)
-        self.assertIsNotNone(cellule)
-        self.assertAlmostEqual(cellule._compteur._valeur, 500.0, delta=10)
-
-    def test_la_vitesse_deja_connue_suit_le_passage_en_mosaique(self):
-        """LA CELLULE NEUVE NE PART PAS A ZERO. Sans repousser `_dernieres_vitesses` dans
-        `_rafraichir_letat_affiche` (le meme point d'accroche que `_etats`), le garde de
-        changement de `_rafraichir_la_consommation` aurait empeche toute reapplication tant
-        qu'aucun echantillon neuf n'arrive : la moyenne ne change
-        alors pas d'un battement a l'autre, donc rien ne la distingue d'un « pas de
-        nouveaute » — la cellule fraichement creee serait restee eteinte jusqu'a une
-        minute, sans qu'aucune valeur n'ait pourtant disparu."""
-        vue = self._session("aaa")
-        self._premier_echantillon("aaa")
-        self._second_echantillon("aaa")  # etabli EN MODE ONGLETS, avant toute mosaique
-        connue = self.p._dernieres_vitesses.get(vue)
-        self.assertAlmostEqual(connue, 500.0, delta=10)
-        self.p._passer_en_mosaique()  # aucun nouveau relire_le_registre() apres
-        cellule = self.p._mosaique.cellule_de(vue)
-        self.assertIsNotNone(cellule)
-        self.assertEqual(cellule._compteur._valeur, connue)
 
     def test_un_battement_a_vide_ne_repeint_rien(self):
         """LE GARDE-FOU QUI DOIT RESTER SILENCIEUX. Sans registre d'usage, vingt
@@ -1005,243 +961,19 @@ class TestRegistreDetat(FauxRegistre):
                          "le bandeau a ete repeint plus d'une fois a registre inchange")
 
 
-class TestCompteursDOnglet(unittest.TestCase):
-    """Le tachymetre greffe entre le titre d'un onglet et sa croix.
+class TestCroixDOnglet(FauxRegistre):
 
-    SEULE PIECE DE CE TRAVAIL COUPLEE AUX INTERNES DE `spyder.widgets.tabs` (une vraie
-    barre d'onglets Spyder, un vrai CloseTabButton) : les cinq tests ci-dessous prouvent
-    que la greffe respecte le contrat que Spyder attend de ce widget, cf.
-    spyder_claude/spyder/onglet_compteur.py.
-    """
-
-    def setUp(self):
-        self.p = panneau()
-
-    def tearDown(self):
-        self.p.deleteLater()
-
-    def _session(self, identifiant, titre="essai"):
-        vue = FausseVue(self.p._onglets)
-        self.p._onglets.addTab(vue, titre)
-        self.p._vues.append(vue)
-        self.p._titres[vue] = titre
-        self.p._identifiants[vue] = identifiant
-        return vue
-
-    def test_la_croix_survit_a_la_greffe(self):
-        """ORDRE DE GREFFE : si `adopter_la_croix` etait appele avant `setTabButton`, la
-        croix resterait CACHEE — Qt masque le widget precedemment installe dans un slot
-        des qu'on en pose un nouveau, avec sa propre reference, quel que soit le parent
-        au moment de l'appel.
-
-        `isHidden()`, PAS `isVisible()` : ce banc ne montre jamais la fenetre du panneau
-        (aucun `.show()` sur la racine), donc `isVisible()` resterait False meme sans
-        aucun bug — seul `isHidden()` distingue « personne n'a appele hide() dessus » de
-        « la fenetre elle-meme n'est pas affichee », et c'est la premiere chose qu'on veut
-        prouver ici.
-        """
+    def test_la_croix_de_spyder_reste_en_place(self):
+        """[CLA-116] Plus rien n'est greffe sur l'onglet : la croix est celle de Spyder,
+        avant et apres un battement, et la mosaique en releve la taille."""
         self._session("aaa")
-        self.p._rafraichir_les_compteurs()
         barre = self.p._onglets.tabBar()
-        coin = barre.tabButton(0, QTabBar.RightSide)
-        self.assertIsInstance(coin, CoinDOnglet)
-        self.assertIsNotNone(coin.croix())
-        self.assertFalse(coin.croix().isHidden(), "la croix a ete cachee par la greffe")
-
-    def test_le_conteneur_repond_a_ce_que_spyder_lui_demande(self):
-        """Les cinq appels que `TabBar` fait sur « la croix » sans savoir qu'elle a ete
-        enveloppee (cf. _on_tab_changed/_on_tab_moved/tabRemoved et
-        CloseTabButton.enterEvent/leaveEvent dans spyder/widgets/tabs.py). Aucun ne doit
-        lever, et l'index doit se relire tel qu'ecrit — un sixieme appel qui manquerait un
-        jour trouverait ici un endroit evident ou s'ajouter."""
-        self._session("aaa")
-        self.p._rafraichir_les_compteurs()
-        coin = self.p._onglets.tabBar().tabButton(0, QTabBar.RightSide)
-        coin.index = 3
-        self.assertEqual(coin.index, 3)
-        coin.set_selected_color()
-        coin.set_not_selected_color()
-        coin.setTabToolTip(0, "essai")
-        self.assertEqual(coin.tabToolTip(0), "essai")
-
-    def test_survoler_la_croix_ne_leve_pas(self):
-        """La croix, une fois reparentee, appelle `self.parent().tabToolTip(...)` sur le
-        CONTENEUR (cf. CloseTabButton.enterEvent/leaveEvent) : sans les deux methodes
-        proxy, le survol de la souris leve une AttributeError dans un slot Qt."""
-        self._session("aaa")
-        self.p._rafraichir_les_compteurs()
-        croix = self.p._onglets.tabBar().tabButton(0, QTabBar.RightSide).croix()
-        point = QPointF(0, 0)
-        croix.enterEvent(QEnterEvent(point, point, point))
-        croix.leaveEvent(QEvent(QEvent.Leave))
-
-    def test_la_greffe_est_idempotente(self):
-        """Rejouee sur un onglet deja greffe (le battement de 500 ms le fait a chaque
-        tour) : le MEME conteneur doit rester en place, jamais un second empile dessus."""
-        self._session("aaa")
-        self.p._rafraichir_les_compteurs()
-        premier = self.p._onglets.tabBar().tabButton(0, QTabBar.RightSide)
-        self.p._rafraichir_les_compteurs()
-        self.p._rafraichir_les_compteurs()
-        second = self.p._onglets.tabBar().tabButton(0, QTabBar.RightSide)
-        self.assertIs(premier, second)
-
-    def test_la_croix_ferme_le_bon_onglet_apres_un_deplacement(self):
-        """LE vrai scenario du proxy `.index` : `Tabs.move_tab` (glisser-deposer) fait
-        `removeTab` puis `insertTab`, ce qui installe une croix TOUTE NEUVE a la position
-        d'arrivee (`TabBar.tabInserted`). Sans regreffe, cette croix neuve n'a pas de
-        tachymetre ; sans le relais `.index`, un clic sur une croix DEJA greffee ailleurs
-        fermerait le mauvais onglet apres le deplacement."""
-        for i in range(3):
-            self._session("s%d" % i)
-        self.p._rafraichir_les_compteurs()
-        self.p._onglets.move_tab(0, 2)
-        self.p._rafraichir_les_compteurs()
-        fermetures = []
-        self.p._onglets.tabCloseRequested.connect(fermetures.append)
-        coin = self.p._onglets.tabBar().tabButton(2, QTabBar.RightSide)
-        self.assertIsInstance(coin, CoinDOnglet,
-                              "la position d'arrivee n'a pas ete regreffee")
-        coin.croix().click()
-        self.assertEqual(fermetures, [2], "la croix a ferme le mauvais onglet")
-
-    def test_relever_la_croix_trouve_la_bonne_apres_la_greffe(self):
-        """Regression : l'ancienne heuristique par geometrie ne trouvait plus rien une
-        fois la croix reparentee (cf. _relever_la_croix_dun_onglet)."""
-        self._session("aaa")
-        self.p._rafraichir_les_compteurs()
+        croix = barre.tabButton(0, QTabBar.RightSide)
+        self.p.relire_le_registre()
+        self.assertIs(barre.tabButton(0, QTabBar.RightSide), croix)
+        self.assertEqual(type(croix).__name__, "CloseTabButton")
         self.p._relever_la_croix_dun_onglet()
-        self.assertIsNotNone(self.p._mosaique._geometrie_croix)
-        largeur, hauteur = self.p._mosaique._geometrie_croix
-        self.assertGreater(largeur, 0)
-        self.assertGreater(hauteur, 0)
-
-    def test_le_cadran_ne_chevauche_pas_la_croix_ni_ne_grandit_longlet(self):
-        """Le coin reserve la place de la croix AVANT de l'adopter (QTabBar lit sa taille
-        au `setTabButton`), et le cadran, plus haut que la croix, n'est pas dans le coin :
-        sinon l'onglet grandissait de 7 px (banc du 04/10/2026)."""
-        self._session("aaa", "Essai Claude titre")
-        barre = self.p._onglets.tabBar()
-        hauteur_avant = barre.tabRect(0).height()
-        self.p._rafraichir_les_compteurs()
-        # Affiche : le cadran n'est pose qu'a l'affichage du coin (`_suivre`) ; sans
-        # cela il reste en (0, 0) et la comparaison d'abscisses ne prouve rien.
-        self.p.resize(700, 400)
-        self.p.show()
-        APP.processEvents()
-        coin = barre.tabButton(0, QTabBar.RightSide)
-        croix = coin.croix().geometry().translated(coin.pos())
-        # Ordre [titre][cadran][croix] : demande de l'utilisateur, 11/10/2026, « le
-        # tachymetre [...] entre le titre et la croix de fermeture ».
-        self.assertLess(coin._compteur.geometry().right(), croix.left())
-        self.assertEqual(barre.tabRect(0).height(), hauteur_avant)
-
-    def test_le_cadran_tombe_sur_le_texte_de_longlet(self):
-        """Signale par l'utilisateur, 04/10/2026 : « le tachymetre n'est pas du tout
-        aligne avec le titre des onglets ». Mesure sur l'ENCRE, comme l'oeil : les lignes
-        de la barre ou le texte, puis le cadran, s'ecartent du fond. Avant correctif,
-        texte y 18-31 et cadran 11-28 — 5 px trop haut."""
-        self._session("aaa", "Essai Claude titre")
-        self.p.resize(700, 400)
-        self.p.show()
-        self.p._rafraichir_les_compteurs()
-        barre = self.p._onglets.tabBar()
-        coin = barre.tabButton(0, QTabBar.RightSide)
-        coin.poser_vitesse(2500)
-        APP.processEvents()
-        image = barre.grab().toImage()
-        onglet = barre.tabRect(0)
-        cadran = coin._compteur.geometry()
-
-        # Le fond se prend DANS l'onglet, en bas, et la recherche commence sous son trait
-        # du haut et l'arrondi de ses coins (4 px) : depuis le contour de l'onglet
-        # selectionne (TABS_PATCH du fork, 11/10/2026), l'onglet ne touche plus le haut de
-        # son tabRect, et la ligne `top() + 1` d'origine tombait dans le vide transparent
-        # au-dessus - le trait bleu comptait alors pour de l'encre (texte « a » 11,5).
-        corps = image.pixelColor(onglet.center().x(), onglet.bottom() - 1)
-        haut = next(y for y in range(onglet.top(), onglet.bottom())
-                    if image.pixelColor(onglet.center().x(), y) == corps) + 4
-
-        def encre(x0, x1):
-            fond = image.pixelColor(x0, onglet.bottom() - 1).lightness()
-            # Seuil 30 : hors Spyder, le texte est noir sur un fond de luminosite 39.
-            lignes = [y for y in range(haut, onglet.bottom())
-                      if any(abs(image.pixelColor(x, y).lightness() - fond) > 30
-                             for x in range(x0, x1))]
-            return (min(lignes) + max(lignes)) / 2.0
-
-        croix = coin.croix().geometry().translated(coin.pos())
-        texte = encre(onglet.left() + 4, croix.left() - 2)
-        self.assertAlmostEqual(texte, encre(cadran.left(), cadran.right()), delta=1.5)
-        # La croix aussi (demande de l'utilisateur, 04/10/2026 : « la croix de fermeture
-        # [doit] aussi etre alignee avec le titre »).
-        self.assertAlmostEqual(texte, encre(croix.left() + 2, croix.right() - 2),
-                               delta=1.5)
-
-    def test_oublier_purge_aussi_le_compteur(self):
-        """PAS SEULEMENT LE DICTIONNAIRE : `TabBar.tabRemoved` renumerote les croix
-        restantes mais ne detruit jamais celle de l'onglet ferme (verifie dans
-        spyder/widgets/tabs.py) — sans un `deleteLater()` explicite, le CoinDOnglet
-        restait un enfant orphelin de la barre a chaque fermeture d'onglet. On le prouve
-        comme test_mosaique.py le fait deja pour les vues : sous PySide6, toucher un
-        widget dont l'objet C++ a ete supprime leve RuntimeError, ce qui rend l'oubli
-        impossible a manquer — un simple `assertNotIn` sur le dictionnaire Python ne
-        l'aurait pas vu."""
-        vue = self._session("aaa")
-        self.p._rafraichir_les_compteurs()
-        coin = self.p._coins[vue]
-        cadran = coin._compteur  # enfant de la BARRE, pas du coin : cf. onglet_compteur
-        self.p._oublier(vue)
-        self.assertNotIn(vue, self.p._coins)
-        # `processEvents()` seul ne suffit pas toujours a faire executer un
-        # DeferredDelete hors d'une vraie boucle d'evenements (mesure directe, offscreen) ;
-        # `sendPostedEvents` le force explicitement, sans dependre de ce detail de timing.
-        APP.sendPostedEvents(None, QEvent.DeferredDelete)
-        with self.assertRaises(RuntimeError):
-            coin.parent()
-        APP.sendPostedEvents(None, QEvent.DeferredDelete)  # celui pose par `destroyed`
-        with self.assertRaises(RuntimeError):
-            cadran.parent()
-
-
-
-class TestCoinsDetruitsParQt(FauxRegistre):
-    """`_coins` ne garde JAMAIS un coin que Qt a detruit de son cote.
-
-    `QTabBar.removeTab` detruit lui-meme (deleteLater) les boutons de l'onglet retire :
-    le passage en mosaique, qui retire tous les onglets, tuait donc chaque CoinDOnglet
-    en laissant sa reference dans `_coins`. Trace du 04/10/2026, en boucle a chaque
-    changement de vitesse : « Internal C++ object (Compteur) already deleted ».
-    """
-
-    def _en_mosaique_coins_detruits(self):
-        vue = self._session("aaa")
-        self._session("bbb")
-        self.p._rafraichir_les_compteurs()
-        self.assertIn(vue, self.p._coins)
-        self.p._passer_en_mosaique()
-        APP.sendPostedEvents(None, QEvent.DeferredDelete)  # les coins
-        APP.sendPostedEvents(None, QEvent.DeferredDelete)  # leurs cadrans (`destroyed`)
-        return vue
-
-    def test_la_vitesse_en_mosaique_ne_touche_pas_un_coin_detruit(self):
-        vue = self._en_mosaique_coins_detruits()
-        self.assertNotIn(vue, self.p._coins)
-        self.p._appliquer_vitesse(vue, 1234.0)  # levait RuntimeError
-        self.assertEqual(self.p._mosaique.cellule_de(vue)._compteur._valeur, 1234.0)
-
-    def test_fermer_une_session_en_mosaique_apres_destruction_du_coin(self):
-        """Meme reference perimee, autre victime : `_oublier` fait `coin.deleteLater()`."""
-        vue = self._en_mosaique_coins_detruits()
-        self.p._oublier(vue)  # levait RuntimeError
-        self.assertNotIn(vue, self.p._vues)
-
-    def test_le_retour_aux_onglets_regreffe_un_coin_vivant(self):
-        vue = self._en_mosaique_coins_detruits()
-        self.p._revenir_aux_onglets()
-        self.p._rafraichir_les_compteurs()
-        self.p._appliquer_vitesse(vue, 4321.0)
-        self.assertEqual(self.p._coins[vue]._compteur._valeur, 4321.0)
+        self.assertEqual(self.p._mosaique._geometrie_croix, (croix.width(), croix.height()))
 
 
 class TestReouvertureDesSessions(FauxRegistre):

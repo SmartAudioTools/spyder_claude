@@ -16,9 +16,7 @@ methode, avec les memes noms : un correctif a l'une est a reporter a l'autre (la
 methodes recopiees est dans la note DONE du 11/10/2026, « dock autonome »).
 
 Ce qui DIFFERE du panneau, et pourquoi :
-  - le coin d'onglet (tachymetre + croix) herite de `CoinDOnglet`, mais lui donne une croix
-    a nous : la croix native de Qt identifie son onglet par l'EMETTEUR du clic — reparentee,
-    son clic serait perdu (cf. `CoinOnglet`) ;
+  - la croix d'onglet est la notre (`CroixDOnglet`), et non celle de Spyder ;
   - le menu contextuel de Dolphin (« Nouveau Claude », « Reprendre Claude ») ouvre un
     onglet ICI quand le dock tourne : cf. `ecouter` et `claude_dolphin.sh` ;
   - la reprise ne relance pas une conversation deja ouverte ailleurs (le dock de Spyder
@@ -64,7 +62,6 @@ from spyder_claude.defilement import BarreDefilementEmulee
 from spyder_claude.saisie import (TemoinDeSaisie, brouillon_en_cours, clavier_libre_pour,
                                   clavier_protege, etat_change, message_parti, prochain_rouge)
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
-from spyder_claude.spyder.onglet_compteur import CoinDOnglet
 from spyder_claude.teinte_onglets import TeinteDesOnglets
 from spyder_konsole import konsole_view
 
@@ -248,60 +245,37 @@ class BarreOnglets(QTabBar):
             peintre.end()
 
 
-class CoinOnglet(CoinDOnglet):
-    """[tachymetre][croix], pose a droite de chaque onglet : le coin du panneau de Spyder.
+class CroixDOnglet(QToolButton):
+    """La croix de fermeture, posee a droite de chaque onglet.
 
-    HERITE de `CoinDOnglet` (spyder_claude/spyder/onglet_compteur.py) pour en partager le
-    CALAGE du cadran sur le texte du titre (`dimensionner_compteur` + `_suivre`), au lieu
-    d'une copie qui avait deja diverge : le dock le centrait sur la croix, 5 px trop haut,
-    le defaut corrige dans le panneau le 04/10/2026. Demande de l'utilisateur, 11/10/2026 :
-    « fais partager le calage entre le dock et le panneau ». Seule la croix est propre au
-    dock (le panneau adopte le `CloseTabButton` de Spyder, que le dock n'a pas).
-
-    La croix retrouve SON onglet au clic en parcourant la barre (`tabButton(i) is coin`) :
+    Elle retrouve SON onglet au clic en parcourant la barre (`tabButton(i) is croix`) :
     l'index d'un onglet change des qu'on en ferme ou deplace un autre.
 
-    Croix aux mesures de `CloseTabButton` de Spyder (icone 16 px dans 18 x 22) : QTabBar
-    tire la hauteur de l'onglet du sizeHint de ce coin, et celui d'un QToolButton nu sous
-    la feuille de Spyder (49 x 56) donnait des onglets de 80 px au lieu de 46 (banc du
+    Mesures de `CloseTabButton` de Spyder (icone 16 px dans 18 x 22) : QTabBar tire la
+    hauteur de l'onglet du `sizeHint` de ce bouton, et celui d'un QToolButton nu sous la
+    feuille de Spyder (49 x 56) donnait des onglets de 80 px au lieu de 46 (banc du
     11/10/2026 ; remarque de l'utilisateur : « les onglets sont beaucoup trop grand
     verticalement »).
-
-    ⚠ Meme ordre que le panneau : `setTabButton` D'ABORD, `adopter_la_croix` APRES (cf.
-    `FenetreClaude._ajouter_onglet` et le module onglet_compteur).
     """
 
     TAILLE_ICONE = 16  # CloseTabButton.SIZE
 
-    def __init__(self, barre, fermer, icone_croix, survol=None):
-        croix = QToolButton(barre)
-        croix.setIcon(icone_croix)
-        croix.setIconSize(QSize(self.TAILLE_ICONE, self.TAILLE_ICONE))
-        croix.setFixedSize(self.TAILLE_ICONE + 2, self.TAILLE_ICONE + 6)
-        croix.setStyleSheet(
+    def __init__(self, barre, fermer, icone, survol=None):
+        super().__init__(barre)
+        self.setIcon(icone)
+        self.setIconSize(QSize(self.TAILLE_ICONE, self.TAILLE_ICONE))
+        self.setFixedSize(self.sizeHint())
+        self.setStyleSheet(
             "QToolButton { padding: 0px; border: none; border-radius: 3px;"
             " background: transparent; }"
             + ("QToolButton:hover { background: %s; }" % survol if survol else ""))
-        croix.setAutoRaise(True)
-        croix.setFocusPolicy(Qt.NoFocus)
-        croix.setToolTip("Fermer cette instance")
-        super().__init__(barre, croix)
-        croix.clicked.connect(lambda: fermer(self))
-        self.croix_prevue = croix
+        self.setAutoRaise(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setToolTip("Fermer cette instance")
+        self.clicked.connect(lambda: fermer(self))
 
-    #: Le calage herite (`CoinDOnglet._suivre`) suppose les 12 px de `margin-top` que Spyder
-    #: pose au-dessus des onglets ; le dock les retire (FenetreClaude._feuille_onglets) : le
-    #: texte remonte de 12, ce coin, centre par QTabBar sur l'onglet entier, de 6 seulement.
-    #: Sans cette remontee le cadran tombait 6 px sous le titre (banc du 11/10/2026).
-    REMONTEE_CADRAN = 6
-
-    def _suivre(self):
-        super()._suivre()
-        self._compteur.move(self._compteur.x(), self._compteur.y() - self.REMONTEE_CADRAN)
-
-    @property
-    def compteur(self):
-        return self._compteur
+    def sizeHint(self):  # noqa: N802 - API Qt
+        return QSize(self.TAILLE_ICONE + 2, self.TAILLE_ICONE + 6)
 
 
 class _CoinDesOnglets(QWidget):
@@ -321,7 +295,6 @@ class FenetreClaude(QMainWindow):
     """Les instances Claude en onglets, ou en mosaique, et les jauges de consommation."""
 
     COMMANDE_DEFAUT = "claude -r"
-    VITESSE_MAXIMALE_DEFAUT = 50.0
     PERIODE_SONDAGE = 500
     CLE_SESSIONS = "sessions_ouvertes"
     CLE_FERMEES = "sessions_fermees"
@@ -447,10 +420,7 @@ class FenetreClaude(QMainWindow):
         self._apercu = None         # le volet d'apercu, cree au premier usage ([CLA-7] point 5)
         self._dock_apercu = None    # son panneau ancrable, hors du central ([CLA-39])
         self._notifications = {}    # vue -> identifiant de sa bulle « en attente » (notify-send)
-        self._dernieres_vitesses = {}
-        self._lisseur = usage.Lisseur()
         self._dernieres_fenetres = None
-        self._coins = {}
         # vue -> son emplacement d'onglet ; la seule vue posee dedans hors de sa cellule
         # (cf. `_suivre_l_onglet_courant`).
         self._emplacements = {}
@@ -589,7 +559,6 @@ class FenetreClaude(QMainWindow):
             lambda: self.demander_un_dossier(self._mosaique._bouton_nouveau))
         self._mosaique.sig_fermeture_demandee.connect(self._fermer_session)
         self._mosaique.sig_ordre_demande.connect(self._reordonner)
-        self._mosaique.poser_pleine_echelle(self.vitesse_maximale())
         disposition.addWidget(self._mosaique)
 
         self._bandeau = BandeauUsage(centre, cadre=False)  # [CLA-101] sans contour
@@ -665,13 +634,6 @@ class FenetreClaude(QMainWindow):
 
     def commande_claude(self):
         return self._reglages.value("commande", "") or self.COMMANDE_DEFAUT
-
-    def vitesse_maximale(self):
-        try:
-            return float(self._reglages.value("vitesse_maximale", 0) or 0) \
-                or self.VITESSE_MAXIMALE_DEFAUT
-        except (TypeError, ValueError):
-            return self.VITESSE_MAXIMALE_DEFAUT
 
     def sessions(self):
         return list(self._vues)
@@ -1461,9 +1423,9 @@ class FenetreClaude(QMainWindow):
         return qta.icon(nom, **options)
 
     def _ajouter_onglet(self, vue):
-        """Un onglet pour `vue`, avec son coin [tachymetre][croix]. Rend son index.
+        """Un onglet pour `vue`, avec sa croix. Rend son index.
 
-        Le coin est refait a chaque ajout : `removeTab` (passage en mosaique) detruit les
+        La croix est refaite a chaque ajout : `removeTab` (passage en mosaique) detruit les
         boutons de l'onglet retire.
 
         L'onglet porte un EMPLACEMENT, pas la vue (12/11/2026, « ne pas toucher aux fenetres
@@ -1488,20 +1450,17 @@ class FenetreClaude(QMainWindow):
         self._onglets.setTabToolTip(index, self._titres.get(vue, ""))
         if self._est_masquee(vue):                  # [CLA-46]
             self._onglets.tabBar().setTabVisible(index, False)
-        coin = CoinOnglet(self._onglets.tabBar(), self._fermer_par_coin,
-                          self._icone("mdi.close"),
-                          self._theme and self._theme["palette"].COLOR_BACKGROUND_6)
-        coin.compteur.poser_pleine_echelle(self.vitesse_maximale())
-        coin.compteur.poser_valeur(self._dernieres_vitesses.get(vue))
-        self._onglets.tabBar().setTabButton(index, QTabBar.RightSide, coin)
-        coin.adopter_la_croix(coin.croix_prevue)
-        self._coins[vue] = coin
+        self._onglets.tabBar().setTabButton(
+            index, QTabBar.RightSide,
+            CroixDOnglet(self._onglets.tabBar(), self._fermer_par_croix,
+                         self._icone("mdi.close"),
+                         self._theme and self._theme["palette"].COLOR_BACKGROUND_6))
         return index
 
-    def _fermer_par_coin(self, coin):
+    def _fermer_par_croix(self, croix):
         barre = self._onglets.tabBar()
         for index in range(barre.count()):
-            if barre.tabButton(index, QTabBar.RightSide) is coin:
+            if barre.tabButton(index, QTabBar.RightSide) is croix:
                 self._fermer_session(self._vue_a(index))
                 return
 
@@ -1805,12 +1764,10 @@ class FenetreClaude(QMainWindow):
         if vue in self._rouges:
             self._rouges.remove(vue)
         self._notifications.pop(vue, None)
-        self._dernieres_vitesses.pop(vue, None)
         self._conversations.pop(vue, None)
         self._dossiers.pop(vue, None)
         self._bandeaux.pop(vue, None)
         self._arreter_relance(vue)
-        self._coins.pop(vue, None)   # detruit par removeTab avec son onglet
 
     def _session_terminee(self, vue, _code=0):
         if self._en_fermeture:
@@ -2077,10 +2034,10 @@ class FenetreClaude(QMainWindow):
         ouverte, fermee ou deplacee entre-temps, premier passage) : refaite en entier.
 
         Les onglets, eux, RESTENT (13/11/2026, demande de l'utilisateur) : la barre est
-        seulement cachee, avec leurs coins [tachymetre][croix]. Les retirer pour les
-        recreer au retour coutait, a chaque bascule, un coin neuf par session (feuille de
-        style, reparentage, PaletteChange en cascade). Leur titre et leur tachymetre
-        continuent d'etre tenus a jour (`_afficher_titre`, `_appliquer_vitesse`)."""
+        seulement cachee, avec leurs croix. Les retirer pour les recreer au retour coutait,
+        a chaque bascule, une croix neuve par session (feuille de style, reparentage,
+        PaletteChange en cascade). Leur titre continue d'etre tenu a jour
+        (`_afficher_titre`)."""
         self._rendre_l_empruntee()
         self._en_mosaique = True
         for raccourci in self._raccourcis_de_rangee:
@@ -2096,7 +2053,7 @@ class FenetreClaude(QMainWindow):
         self._rafraichir_letat_affiche()
 
     def _retirer_les_onglets(self):
-        """Tous les onglets, et leurs coins avec eux (`removeTab` detruit ses boutons) ;
+        """Tous les onglets, et leurs croix avec eux (`removeTab` detruit ses boutons) ;
         les emplacements des vues sont gardes (`_emplacements`), le reste detruit."""
         for index in reversed(range(self._onglets.count())):
             widget = self._onglets.widget(index)
@@ -2104,7 +2061,6 @@ class FenetreClaude(QMainWindow):
             if getattr(widget, "vue_claude", None) is None:
                 widget.setParent(None)
                 widget.deleteLater()
-        self._coins.clear()
 
     def _revenir_aux_onglets(self, active=None):
         """La mosaique est CACHEE, pas defaite : ses vues restent dans leurs cellules, les
@@ -2138,7 +2094,6 @@ class FenetreClaude(QMainWindow):
         self._mosaique.poser_couleur_poignees(self._habillage.get("couleur_fond"))
         for vue in self._vues:
             self._appliquer_etat(vue, self._etats.get(vue))
-            self._appliquer_vitesse(vue, self._dernieres_vitesses.get(vue))
         # Les cellules renaissent a chaque `disposer` : leurs onglets de titre n'ont pas
         # encore la couleur du cadre de leur vue.
         if self._en_mosaique:
@@ -2300,13 +2255,6 @@ class FenetreClaude(QMainWindow):
                 self._sujets[vue] = sujet
                 self._afficher_titre(vue, sujet)
         self._memoriser_les_sujets(sujets)
-
-        vitesses = self._lisseur.vitesses()
-        for vue, identifiant in list(self._identifiants.items()):
-            valeur = vitesses.get(identifiant)
-            if valeur != self._dernieres_vitesses.get(vue):
-                self._dernieres_vitesses[vue] = valeur
-                self._appliquer_vitesse(vue, valeur)
 
     def _memoriser_les_sessions(self):
         """Ecrit les conversations ouvertes A CHAQUE CHANGEMENT (un plantage ne laisse pas
@@ -2534,12 +2482,6 @@ class FenetreClaude(QMainWindow):
             self.statusBar().showMessage(" ; ".join(messages))
 
     # ------------------------------------------------------------------ etats
-
-    def _appliquer_vitesse(self, vue, valeur):
-        self._mosaique.poser_vitesse(vue, valeur)
-        coin = self._coins.get(vue)
-        if coin is not None:
-            coin.compteur.poser_valeur(valeur)
 
     def _fond_demande(self, vue, couleur):
         """OSC 11 : seul signal d'etat du compte isole (cf. main_widget._fond_demande)."""

@@ -40,8 +40,6 @@ from spyder_konsole.mosaique import MARGE_CONGE, RAYON_CONGE
 # Le glisser-deposer des cellules, lui aussi ecrit une fois (19/10/2026).
 from spyder_konsole.mosaique import GlisserDeposer, OngletTirable
 
-from spyder_claude.compteurs import Compteur
-
 
 #: Cote des boutons d'action de la mosaique, en pixels logiques. 44 est la taille des
 #: boutons du coin de la barre d'onglets — demande de l'utilisateur du 27/07/2026, « passe
@@ -53,44 +51,9 @@ from spyder_claude.compteurs import Compteur
 #: du 27/07/2026. Un desalignement se voit bien plus qu'une ligne un peu haute.
 TAILLE_BOUTON = 44
 
-#: Cote du tachymetre par conversation, en pixels logiques. Nettement plus petit que
-#: TAILLE_BOUTON : c'est un cadran dans la ligne de titre, pas un bouton — et rester en
-#: dessous de la hauteur de la croix (cf. poser_geometrie_croix) garantit qu'il ne
-#: dimensionne jamais la ligne a la place de TAILLE_BOUTON.
-#: Ramene de 18 a 14 le 11/10/2026 : « le tachymetre doit etre plus petit ».
-TAILLE_COMPTEUR = 14
-
-#: Retrait entre la croix et le bord droit de l'onglet d'une cellule. D'abord pose apres le
-#: cadran (11/10/2026 : « il faut prevoir une petite marge a droite du tachymetre », il
-#: touchait le contour) ; la croix a pris sa place au bord le meme jour.
+#: Retrait entre la croix et le bord droit de l'onglet d'une cellule, qu'elle touchait
+#: (11/10/2026).
 MARGE_DROITE_ONGLET = 5
-
-
-#: Espace entre le cadran et la croix, en mosaique comme en onglets (onglet_compteur.py).
-ESPACE_COMPTEUR_CROIX = 2
-
-#: Double de l'ecart entre le texte d'un onglet de Spyder et son centre : cf.
-#: `dimensionner_compteur`.
-DESCENTE_CADRAN_ONGLET = 10
-
-
-def dimensionner_compteur(compteur, aligne_sur_onglet=True):
-    """Donne au tachymetre sa taille, cadran CENTRE SUR LE TEXTE du titre et non sur la ligne.
-
-    Le titre ne tombe pas au milieu de sa ligne : en onglets, la feuille de style de Spyder
-    le dessine 5 px sous le centre de l'onglet (banc du 04/10/2026 : texte y 18-31 dans un
-    onglet de 40, cadran centre y 11-28). Signale par l'utilisateur, 04/10/2026 : « le
-    tachymetre n'est pas du tout aligne avec le titre ». Une marge haute du double de
-    l'ecart, dans un widget d'autant plus haut, garde ce widget centre sur la ligne (ou les
-    layouts le posent) et descend le cadran de l'ecart, `Compteur.paintEvent` dessinant
-    dans `contentsRect()`.
-
-    `aligne_sur_onglet` a False : onglet de cellule de la mosaique, ou titre et cadran sont
-    tous deux centres sur la meme rangee (cf. `Cellule._onglet`) — sans descente.
-    """
-    descente = DESCENTE_CADRAN_ONGLET if aligne_sur_onglet else 0
-    compteur.setContentsMargins(0, descente, 0, 0)
-    compteur.setFixedSize(TAILLE_COMPTEUR, TAILLE_COMPTEUR + descente)
 
 
 def disposition(nombre):
@@ -332,8 +295,6 @@ class Cellule(QFrame):
         # meme distance du texte qu'en mode onglets (banc du 11/10/2026).
         dans_onglet.setSpacing(0)
         dans_onglet.addWidget(self._etiquette, 0, Qt.AlignVCenter)
-        #: Le tachymetre, entre le titre et la croix ; rempli plus bas (cf. self._compteur).
-        place_compteur = dans_onglet.count()
         self._ligne_titre.addWidget(self._onglet, 0, Qt.AlignBottom)
         #: Couleurs de l'onglet : fond d'etat (`poser_couleur`), cadre et fond de la vue
         #: (`poser_cadre`). Gardees pour reconstruire la feuille quand l'une change.
@@ -346,7 +307,7 @@ class Cellule(QFrame):
         # plus d'onglet, donc plus la croix que l'onglet portait. C'est le SEUL bouton
         # propre a une cellule ; le « + » et la reduction, eux, valent pour tout le panneau,
         # ne sont poses que sur une cellule (cf. Mosaique.disposer) et vont a l'extreme
-        # droite — d'ou l'espace elastique pose apres la croix et le tachymetre.
+        # droite — d'ou l'espace elastique pose apres la croix.
         self._bouton_fermer = QToolButton(self)
         self._bouton_fermer.setIcon(
             self.style().standardIcon(QStyle.SP_TitleBarCloseButton))
@@ -359,24 +320,6 @@ class Cellule(QFrame):
         self._bouton_fermer.clicked.connect(self.sig_fermeture_demandee)
         dans_onglet.addWidget(self._bouton_fermer, 0, Qt.AlignVCenter)
 
-        # LE TACHYMETRE DE LA CONVERSATION, ENTRE LE TITRE ET LA CROIX (demande du
-        # 31/07/2026 ; passe apres la croix le 04/10/2026 : « la croix de fermeture [doit]
-        # etre a cote du titre, avant le tachymetre » ; revenu entre les deux le 11/10/2026 :
-        # « le tachymetre [...] doit se trouver entre le titre et la croix de
-        # fermeture »). Taille fixe et
-        # petite : c'est un cadran dessine en fraction de son propre canevas (cf.
-        # compteurs.Compteur), centre verticalement — pas une icone de bouton, qui se
-        # calerait en haut comme `poser_widget_de_titre` le fait pour les boutons du
-        # panneau (cf. AlignTop plus bas dans ce fichier).
-        # ⚠ POSSEDEE PAR LA CELLULE, contrairement aux boutons du panneau qui sont PRETES
-        # (poser_widget_de_titre / liberer) : ce cadran est propre a CETTE conversation, il
-        # n'a pas a survivre a la destruction de sa cellule. `Mosaique.liberer()` n'a donc
-        # rien de special a faire pour lui.
-        # DANS l'onglet depuis le 11/10/2026, comme en mode onglets (onglet_compteur.py).
-        self._compteur = Compteur(self)
-        dimensionner_compteur(self._compteur, aligne_sur_onglet=False)
-        dans_onglet.insertWidget(place_compteur, self._compteur, 0, Qt.AlignVCenter)
-        dans_onglet.insertSpacing(place_compteur + 1, ESPACE_COMPTEUR_CROIX)
         self._ligne_titre.addStretch(1)
 
         # ⚠ LA LIGNE DE TITRE ET LE TERMINAL N'ONT PAS LES MEMES MARGES, ET C'EST VOULU.
@@ -479,13 +422,6 @@ class Cellule(QFrame):
     def poser_titre(self, titre):
         self._etiquette.setText(titre)
         self._etiquette.setToolTip(titre)
-
-    def poser_vitesse(self, valeur):
-        """`valeur` en centimes/heure, ou None si non mesurable. Delegue au cadran."""
-        self._compteur.poser_valeur(valeur)
-
-    def poser_pleine_echelle(self, dollars_par_heure):
-        self._compteur.poser_pleine_echelle(dollars_par_heure)
 
     def poser_couleur(self, couleur, couleur_texte=None):
         """Teinte l'onglet du titre. `couleur` a None lui rend le fond de la vue.
@@ -645,10 +581,6 @@ class Mosaique(QWidget, GlisserDeposer):
         #: Taille et position de la croix, relevees sur celle d'un onglet (cf.
         #: `poser_geometrie_croix`). None tant que le panneau ne les a pas fournies.
         self._geometrie_croix = None
-        #: Pleine echelle du tachymetre, en dollars/heure (cf. `poser_pleine_echelle`).
-        #: None tant que le panneau ne l'a pas fournie : chaque cadran garde alors son
-        #: propre repli (Compteur._pleine_echelle).
-        self._pleine_echelle = None
         disposition_verticale = QVBoxLayout(self)
         disposition_verticale.setContentsMargins(0, 0, 0, 0)
         disposition_verticale.setSpacing(0)
@@ -791,8 +723,6 @@ class Mosaique(QWidget, GlisserDeposer):
         cellule.poser_icone_fermer(self._icone_fermer)
         if self._geometrie_croix:
             cellule.poser_geometrie_croix(*self._geometrie_croix)
-        if self._pleine_echelle is not None:
-            cellule.poser_pleine_echelle(self._pleine_echelle)
         # La cellule signale, la mosaique nomme QUI fermer : elle seule fait le lien entre
         # une cellule et sa vue.
         cellule.sig_fermeture_demandee.connect(
@@ -1099,21 +1029,6 @@ class Mosaique(QWidget, GlisserDeposer):
         cellule = self.cellule_de(vue)
         if cellule is not None:
             cellule.poser_titre(titre)
-
-    def poser_vitesse(self, vue, valeur):
-        """`valeur` en centimes/heure, ou None si non mesurable — cf. usage.py."""
-        cellule = self.cellule_de(vue)
-        if cellule is not None:
-            cellule.poser_vitesse(valeur)
-
-    def poser_pleine_echelle(self, dollars_par_heure):
-        """Memorisee comme l'icone de fermeture et la geometrie de la croix : les
-        cellules sont detruites et refabriquees a chaque redisposition (cf. `disposer`),
-        une echelle posee une seule fois disparaitrait a la premiere ouverture de
-        session."""
-        self._pleine_echelle = dollars_par_heure
-        for cellule in self._cellules:
-            cellule.poser_pleine_echelle(dollars_par_heure)
 
     def poser_couleur(self, vue, couleur, couleur_texte=None):
         cellule = self.cellule_de(vue)

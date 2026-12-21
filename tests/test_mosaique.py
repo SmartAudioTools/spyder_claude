@@ -498,7 +498,7 @@ class TestAffichage(unittest.TestCase):
                         reduire.mapToGlobal(reduire.rect().topLeft()).x(),
                         "le « + » n'est pas a gauche du bouton de reduction")
 
-    def test_le_bloc_titre_compteur_croix_est_soude(self):
+    def test_le_bloc_titre_croix_est_soude(self):
         """En mosaique il n'y a plus d'onglet, donc plus la croix que l'onglet portait.
 
         Elle va JUSTE A DROITE DU TITRE (consigne du 27/07/2026, apres un premier essai
@@ -506,33 +506,22 @@ class TestAffichage(unittest.TestCase):
         bloc a gauche, et les boutons du panneau — « + », reduction — restaient a
         l'extreme droite.
 
-        Le tachymetre s'est d'abord intercale entre les deux (31/07/2026), est passe APRES
-        la croix (04/10/2026), puis est revenu entre les deux (11/10/2026 : « le
-        tachymetre [...] doit se trouver entre le titre et la croix de fermeture »). Le
-        bloc reste soude, en trois pieces : titre -> compteur -> croix, chacune collee a la
-        suivante, et les boutons du panneau restent apres la croix.
+        Un tachymetre s'est tenu entre les deux du 31/07 au 21/12/2026 ([CLA-116], « je ne
+        les regarde jamais et ca prend de la place pour rien ») : la croix doit coller au
+        titre, sans place vide a la sienne. Echoue sans le retrait (16 px d'ecart).
         """
         self.basculer(2)
         for cellule in self.mosaique.cellules():
             titre = cellule._etiquette
-            compteur = cellule._compteur
             croix = cellule._bouton_fermer
             self.assertTrue(croix.isVisible(), "cellule sans croix de fermeture")
             fin_du_titre = (titre.mapToGlobal(titre.rect().topLeft()).x()
                             + titre.width())
-            debut_compteur = compteur.mapToGlobal(compteur.rect().topLeft()).x()
-            fin_du_compteur = debut_compteur + compteur.width()
             debut_croix = croix.mapToGlobal(croix.rect().topLeft()).x()
-            self.assertGreaterEqual(debut_compteur, fin_du_titre,
-                                    "le compteur chevauche le titre")
+            self.assertGreaterEqual(debut_croix, fin_du_titre, "la croix chevauche le titre")
             self.assertLessEqual(
-                debut_compteur - fin_du_titre, cellule.MARGE + 1,
-                "le compteur est loin du titre (%d px)" % (debut_compteur - fin_du_titre))
-            self.assertGreaterEqual(debut_croix, fin_du_compteur,
-                                    "la croix chevauche le compteur")
-            self.assertLessEqual(
-                debut_croix - fin_du_compteur, cellule.MARGE + 1,
-                "la croix est loin du compteur (%d px)" % (debut_croix - fin_du_compteur))
+                debut_croix - fin_du_titre, cellule.MARGE + 1,
+                "la croix est loin du titre (%d px)" % (debut_croix - fin_du_titre))
             for autre in (self.mosaique._bouton_nouveau,
                           self.mosaique._bouton_reduire):
                 if autre.parentWidget() is cellule:
@@ -565,30 +554,6 @@ class TestAffichage(unittest.TestCase):
                              icone.cacheKey(),
                              "l'icone n'a pas suivi sur une cellule neuve")
 
-    def test_poser_vitesse_vise_la_bonne_cellule(self):
-        self.basculer(3)
-        cellules = self.mosaique.cellules()
-        vue_ciblee = cellules[1].vue
-        self.mosaique.poser_vitesse(vue_ciblee, 250)
-        self.assertEqual(cellules[1]._compteur._valeur, 250)
-        for autre in (cellules[0], cellules[2]):
-            self.assertIsNone(autre._compteur._valeur,
-                              "une autre cellule a recu la vitesse")
-
-    def test_la_pleine_echelle_survit_aux_redispositions(self):
-        """MEME piege que l'icone des croix : les cellules — donc leurs compteurs — sont
-        detruites et refabriquees a chaque redisposition. Une echelle posee une seule
-        fois disparaitrait a la premiere ouverture de session."""
-        self.basculer(2)
-        self.mosaique.poser_pleine_echelle(9.0)
-        for cellule in self.mosaique.cellules():
-            self.assertEqual(cellule._compteur._pleine_echelle, 900.0)
-        self.mosaique.disposer(self.elements(4))
-        APPLICATION.processEvents()
-        for cellule in self.mosaique.cellules():
-            self.assertEqual(cellule._compteur._pleine_echelle, 900.0,
-                             "l'echelle n'a pas suivi sur une cellule neuve")
-
     def test_la_croix_prend_la_taille_de_celle_d_un_onglet(self):
         """La TAILLE se cale, la position non : le titre doit pouvoir pousser la croix.
 
@@ -602,14 +567,12 @@ class TestAffichage(unittest.TestCase):
         for cellule in self.mosaique.cellules():
             croix = cellule._bouton_fermer
             self.assertEqual((croix.width(), croix.height()), (18, 22))
-            # Et elle SUIT le compteur : elle commence juste apres lui (le compteur,
-            # lui, suit le titre — cf. test_le_bloc_titre_compteur_croix_est_soude).
-            compteur = cellule._compteur
-            fin_compteur = (compteur.mapToGlobal(compteur.rect().topLeft()).x()
-                           + compteur.width())
+            # Et elle SUIT le titre.
+            titre = cellule._etiquette
+            fin_titre = titre.mapToGlobal(titre.rect().topLeft()).x() + titre.width()
             debut_croix = croix.mapToGlobal(croix.rect().topLeft()).x()
-            self.assertLessEqual(debut_croix - fin_compteur, cellule.MARGE + 1,
-                                 "la croix s'est detachee du compteur")
+            self.assertLessEqual(debut_croix - fin_titre, cellule.MARGE + 1,
+                                 "la croix s'est detachee du titre")
 
     def test_un_titre_long_pousse_la_croix(self):
         """LE point de la demande : la croix suit le texte, elle ne le borne pas."""
@@ -710,27 +673,23 @@ class TestAffichage(unittest.TestCase):
         self.assertTrue(self.mosaique._bouton_reduire.isVisible())
 
 
-class TestTachymetreDeCellule(unittest.TestCase):
+class TestCroixDeCellule(unittest.TestCase):
 
-    def test_le_cadran_tombe_sur_le_titre(self):
-        """Signale par l'utilisateur, 04/10/2026 : le tachymetre « n'est pas du tout aligne
-        avec le titre des fenetres dans la mosaique ». Le titre est descendu par
-        `RETRAIT_TEXTE_*` (feuille de style posee par `poser_couleur`), le cadran etait
-        centre sur la ligne : 5 px trop haut. Mesure sur l'ENCRE, comme l'oeil."""
+    def test_la_croix_tombe_sur_le_titre(self):
+        """Croix alignee avec le titre (demande de l'utilisateur, 04/10/2026). Mesure sur
+        l'ENCRE, comme l'oeil : le titre est descendu par `RETRAIT_TEXTE_*`."""
         cellule = Cellule(QWidget(), "Essai Claude titre")
         cellule.resize(400, 200)
         cellule.poser_couleur(None)
         cellule.show()
-        cellule.poser_vitesse(2500)
         QApplication.processEvents()
         image = cellule.grab().toImage()
-        # 11/10/2026 : titre, croix et cadran sont enfants de `_onglet` ; leur geometry()
+        # 11/10/2026 : titre et croix sont enfants de `_onglet` ; leur geometry()
         # est relative a lui, d'ou la conversion en coordonnees de cellule.
         def dans_cellule(widget):
             return QRect(widget.mapTo(cellule, QPoint(0, 0)), widget.size())
 
         titre = dans_cellule(cellule._etiquette)
-        cadran = dans_cellule(cellule._compteur)
 
         def encre(x0, x1):
             fond = image.pixelColor(x0, 0).lightness()
@@ -740,13 +699,9 @@ class TestTachymetreDeCellule(unittest.TestCase):
             return (min(lignes) + max(lignes)) / 2.0
 
         texte = encre(titre.left(), titre.right())
-        self.assertAlmostEqual(texte, encre(cadran.left(), cadran.right()), delta=1.5)
-        # La croix aussi, et l'ordre [titre][cadran][croix] (demande de l'utilisateur,
-        # 11/10/2026 : « le tachymetre [...] entre le titre et la croix de fermeture »).
         croix = dans_cellule(cellule._bouton_fermer)
         self.assertAlmostEqual(texte, encre(croix.left(), croix.right()), delta=1.5)
-        self.assertLess(titre.right(), cadran.left())
-        self.assertLess(cadran.right(), croix.left())
+        self.assertLess(titre.right(), croix.left())
         cellule.deleteLater()
 
 
