@@ -429,6 +429,56 @@ class TestBasculeGardeLeClavier(Banc):
         self.assertEqual(self._a_le_clavier(f), [c])
 
 
+class TestTitreAffiche(Banc):
+    """[CLA-113] « remplacer le mot "Superviseur" par un symbole ⭐ » ; [CLA-114] « ne mettre le
+    nom du depot dans le titre que quand on affiche simultanement [...] plusieurs depots »."""
+
+    def depot(self, nom):
+        dossier = os.path.join(self.temporaire, nom)
+        os.makedirs(dossier, exist_ok=True)
+        return dossier
+
+    def onglets(self, f):
+        return [f._onglets.tabText(f._onglet_de(vue)) for vue in f.sessions()]
+
+    def cellules(self, f):
+        return [titre for _vue, titre in f._elements()]
+
+    def test_depot_seulement_si_plusieurs_affiches(self):
+        f = self.fenetre(commande="claude -r")
+        prof, mao = self.depot("Prof"), self.depot("MAO")
+        for titre in ("Superviseur Prof", "W1 - Prof - notes du Prof", "Worker 3 Prof : Prof",
+                      "W2 - le Superviseur"):
+            f._afficher_titre(f.ouvrir_session(prof), titre)
+        courts = ["⭐", "W1 - notes du Prof", "Worker 3", "W2 - le Superviseur"]
+        longs = ["⭐ Prof", "W1 - Prof - notes du Prof", "Worker 3 Prof : Prof",
+                 "W2 - le Superviseur"]
+        self.assertEqual(self.onglets(f), courts)
+        self.assertEqual(f._onglets.tabToolTip(0), "Superviseur Prof")
+        autre = f.ouvrir_session(mao)
+        f._afficher_titre(autre, "W5 - MAO - son")
+        self.assertEqual(self.onglets(f), longs + ["W5 - MAO - son"])
+        f.poser_masques({mao})
+        self.assertEqual(self.onglets(f)[:4], courts)
+        self.assertEqual(self.cellules(f), courts)
+        f.poser_masques(set())
+        self.assertEqual(self.cellules(f), longs + ["W5 - MAO - son"])
+        f._session_terminee(autre)
+        self.assertEqual(self.onglets(f), courts)
+
+    def test_la_mosaique_ouverte_suit(self):
+        f = self.fenetre(commande="claude -r")
+        un, deux = f.ouvrir_session(self.depot("Prof")), f.ouvrir_session(self.depot("Prof"))
+        f._afficher_titre(un, "W1 - Prof - notes")
+        f.basculer_mosaique()
+        poses = {}
+        origine = f._mosaique.poser_titre
+        f._mosaique.poser_titre = lambda vue, t: (poses.__setitem__(vue, t), origine(vue, t))
+        f.ouvrir_session(self.depot("MAO"))
+        self.assertEqual(poses[un], "W1 - Prof - notes")
+        self.assertIn(deux, poses)
+
+
 class TestOngletsAuClavier(Banc):
     """[CLA-109] « naviguer dans les onglets avec les fleches de clavier, avec une
     combinaison » (le professeur, 21/12/2026) : Alt+gauche / Alt+droite."""

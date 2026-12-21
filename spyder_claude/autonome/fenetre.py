@@ -41,6 +41,7 @@ import ast
 import configparser
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -434,7 +435,8 @@ class FenetreClaude(QMainWindow):
         self._moteur = fabrique_vue is not None or konsole_view.DISPONIBLE
 
         self._vues = []
-        self._titres = {}
+        self._titres = {}           # complets ; affiches par `_titre_affiche`
+        self._plusieurs_depots = False
         self._sujets = {}
         self._identifiants = {}
         self._konsoles = set()      # [CLA-100] vues ouvertes en shell nu, sans claude
@@ -714,6 +716,7 @@ class FenetreClaude(QMainWindow):
         self._dossiers[vue] = dossier
         self._titres[vue] = titre
         self._identifiants[vue] = identifiant
+        self._rafraichir_les_titres()
         if self._en_mosaique:
             self._mosaique.disposer(self._elements())
             self._rafraichir_letat_affiche()
@@ -800,6 +803,7 @@ class FenetreClaude(QMainWindow):
         sessions masquees continuent de tourner (registre, voix, dictee inchanges)."""
         self._masques = {d for d in map(filtre_depots.normaliser, masques) if d}
         filtre_depots.ecrire_masques(self._reglages, self._masques)
+        self._rafraichir_les_titres()
         barre = self._onglets.tabBar()
         for vue in self._vues:
             index = self._onglet_de(vue)
@@ -1468,7 +1472,7 @@ class FenetreClaude(QMainWindow):
         cellule (aucune mosaique encore construite, session neuve), l'emplacement est sa
         place a demeure.
         """
-        titre = self._titres.get(vue, "")
+        titre = self._titre_affiche(vue)
         emplacement = self._emplacements.get(vue)
         if emplacement is None:
             emplacement = QWidget(self._onglets)
@@ -1481,7 +1485,7 @@ class FenetreClaude(QMainWindow):
             emplacement.layout().addWidget(vue)
             vue.show()
         index = self._onglets.addTab(emplacement, titre or "Claude")
-        self._onglets.setTabToolTip(index, titre)
+        self._onglets.setTabToolTip(index, self._titres.get(vue, ""))
         if self._est_masquee(vue):                  # [CLA-46]
             self._onglets.tabBar().setTabVisible(index, False)
         coin = CoinOnglet(self._onglets.tabBar(), self._fermer_par_coin,
@@ -1752,16 +1756,36 @@ class FenetreClaude(QMainWindow):
         self._suivre_titre(vue, texte)
         self._afficher_titre(vue, self._sujets.get(vue) or self._sans_temoin(texte))
 
+    def _titre_affiche(self, vue):
+        """[CLA-114] Sans le nom du depot tant qu'un seul depot est affiche ; [CLA-113] ⭐ pour
+        « Superviseur ». A l'affichage seul : claude-profil.sh lit le mot dans le fichier sujet."""
+        titre = self._titres.get(vue, "")
+        if not self._plusieurs_depots:
+            depot = re.escape(self._nom_du_depot(self._dossiers.get(vue)))
+            titre = re.sub(r"^(Superviseur|Worker \S+) %s(?= - | : |$)" % depot, r"\1", titre)
+            titre = re.sub(r" [-:] %s(?= - | : |$)" % depot, "", titre)
+        return re.sub(r"^Superviseur\b", "⭐", titre)
+
+    def _rafraichir_les_titres(self):
+        """Session ouverte, fermee, ou filtre change : un ou plusieurs depots affiches ?"""
+        plusieurs = len({self._nom_du_depot(self._dossiers.get(vue))
+                         for vue in self._vues_affichees()}) > 1
+        if plusieurs != self._plusieurs_depots:
+            self._plusieurs_depots = plusieurs
+            for vue in self._vues:
+                self._afficher_titre(vue, self._titres.get(vue, ""))
+
     def _afficher_titre(self, vue, texte):
         """Le sujet annonce par la session (`usage.sujets_par_onglet`) l'emporte sur le titre
         de Claude Code, qui reecrit le sien a chaque image de son temoin anime."""
         self._titres[vue] = texte
+        complet, texte = texte, self._titre_affiche(vue)
         index = self._onglet_de(vue)
         # Texte inchange (le cas courant, temoin retire) : setTabText remettrait en page et
         # reteindrait TOUTE la barre, a chaque image de chaque session - O(N^2), 12/11/2026.
         if index >= 0 and self._onglets.tabText(index) != texte:
             self._onglets.setTabText(index, texte)
-            self._onglets.setTabToolTip(index, texte)
+            self._onglets.setTabToolTip(index, complet)
         if self._en_mosaique:
             self._mosaique.poser_titre(vue, texte)
 
@@ -1793,6 +1817,7 @@ class FenetreClaude(QMainWindow):
             return
         self._marquer_fermee(vue)
         self._oublier(vue)
+        self._rafraichir_les_titres()
         if self._empruntee is vue:
             self._empruntee = None      # ne pas la rendre a sa cellule au changement d'onglet
         emplacement = self._emplacements.pop(vue, None)
@@ -1945,7 +1970,7 @@ class FenetreClaude(QMainWindow):
     # ------------------------------------------------------------------ mosaique
 
     def _elements(self):
-        return [(vue, self._titres.get(vue, "")) for vue in self._vues_affichees()]
+        return [(vue, self._titre_affiche(vue)) for vue in self._vues_affichees()]
 
     def _suivre_l_ordre_des_onglets(self, *_ignore):
         """Un onglet tire a la souris (`setMovable`) : `_vues` prend l'ordre de la barre.
@@ -2067,7 +2092,7 @@ class FenetreClaude(QMainWindow):
             self._mosaique.disposer(self._elements())
         else:   # les titres ont pu changer en onglets
             for vue in self._vues_affichees():
-                self._mosaique.poser_titre(vue, self._titres.get(vue, ""))
+                self._mosaique.poser_titre(vue, self._titre_affiche(vue))
         self._rafraichir_letat_affiche()
 
     def _retirer_les_onglets(self):
