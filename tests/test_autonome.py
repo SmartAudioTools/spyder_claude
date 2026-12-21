@@ -514,6 +514,72 @@ class TestReprise(Banc):
         self.assertEqual(json.loads(f._reglages.value("sessions_ouvertes")),
                          [["neuve", "/b"]])
 
+    # ---- [CLA-108] sujets perdus au redemarrage (registre sur tmpfs)
+
+    def _sujet(self, session, texte=None):
+        chemin = os.path.join(self.temporaire, "claude-windows", "sujet-" + session)
+        if texte is None:
+            try:
+                with open(chemin, encoding="utf-8") as fichier:
+                    return fichier.read()
+            except OSError:
+                return None
+        os.makedirs(os.path.dirname(chemin), exist_ok=True)
+        with open(chemin, "w", encoding="utf-8") as fichier:
+            fichier.write(texte + "\n")
+        return None
+
+    def _redemarrer(self):
+        """Le redemarrage de la machine : le registre (tmpfs) est vide en entier, puis recree
+        vide par claude_acces_session.service a la connexion."""
+        registre = os.path.join(self.temporaire, "claude-windows")
+        shutil.rmtree(registre, ignore_errors=True)
+        os.makedirs(registre)
+
+    def test_le_sujet_revient_apres_un_redemarrage(self):
+        """« les titre des fenetre de reviennent pas dans claude Dock après un relancemetn »
+        (le professeur, 21/12/2026). Echoue sans CLE_SUJETS ni restaurer_sujet : registre vide,
+        l'onglet repart sur « Claude : projet » et sujet-abc-123 n'existe plus."""
+        f = self.fenetre()
+        f.demarrer()
+        vue = f.sessions()[0]
+        self.statusline(os.getpid(), f.identifiant_de(vue), "abc-123", "/projet")
+        self._sujet("abc-123", "W9 - SmartOS - essai")
+        f.relire_le_registre()
+        self.assertEqual(json.loads(f._reglages.value("sujets_sessions")),
+                         {"abc-123": "W9 - SmartOS - essai"})
+        f.close()
+        self._redemarrer()
+
+        g = self.fenetre()
+        g.demarrer()
+        reprise = g.sessions()[0]
+        self.assertEqual(self._sujet("abc-123"), "W9 - SmartOS - essai\n")
+        self.assertEqual(g._titres[reprise], "W9 - SmartOS - essai")
+
+    def test_le_sujet_du_registre_l_emporte_sur_la_memoire(self):
+        """Avis du Superviseur, 21/12/2026 : creation exclusive, jamais par-dessus un sujet que
+        la session vient de poser ; c'est lui qui s'affiche."""
+        reglages = {"sessions_ouvertes": json.dumps([["abc-123", "/projet"]]),
+                    "sujets_sessions": json.dumps({"abc-123": "ancien"})}
+        self._sujet("abc-123", "neuf")
+        f = self.fenetre(**reglages)
+        f.demarrer()
+        self.assertEqual(self._sujet("abc-123"), "neuf\n")
+        self.assertEqual(f._titres[f.sessions()[0]], "neuf")
+
+    def test_le_sujet_sort_avec_sa_conversation(self):
+        """Une conversation qui quitte `sessions_ouvertes` (fermee, ou ancien id apres /clear)
+        emporte son sujet : la table ne grossit pas sans fin."""
+        reglages = {"sessions_ouvertes": json.dumps([["abc-123", "/projet"]]),
+                    "sujets_sessions": json.dumps({"abc-123": "a", "partie": "b"})}
+        f = self.fenetre(**reglages)
+        f.demarrer()
+        vue = f.sessions()[0]
+        self.statusline(os.getpid(), f.identifiant_de(vue), "apres-clear", "/projet")
+        f.relire_le_registre()
+        self.assertEqual(json.loads(f._reglages.value("sujets_sessions")), {})
+
     def test_chaque_liste_ecrite_a_sa_copie_datee(self):
         """« il ne faudrait pas écraser, mais avoir des fichiers incrementaux avec des
         dates » (utilisateur, 12/11/2026)."""

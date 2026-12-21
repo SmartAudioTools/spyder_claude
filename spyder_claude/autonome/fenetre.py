@@ -324,6 +324,9 @@ class FenetreClaude(QMainWindow):
     PERIODE_SONDAGE = 500
     CLE_SESSIONS = "sessions_ouvertes"
     CLE_FERMEES = "sessions_fermees"
+    # [CLA-108] {session_id: sujet} des conversations memorisees : le registre (tmpfs) perd
+    # les sujet-* au redemarrage, le dock les y repose a la reprise.
+    CLE_SUJETS = "sujets_sessions"
     # Une copie DATEE de chaque liste ecrite, a cote du fichier de reglages (demande de
     # l'utilisateur, 12/11/2026 : « il ne faudrait pas écraser, mais avoir des fichiers
     # incrementaux avec des dates »). Les plus anciennes partent au-dela de ce nombre.
@@ -2236,6 +2239,7 @@ class FenetreClaude(QMainWindow):
             if sujet and sujet != self._sujets.get(vue):
                 self._sujets[vue] = sujet
                 self._afficher_titre(vue, sujet)
+        self._memoriser_les_sujets(sujets)
 
         vitesses = self._lisseur.vitesses()
         for vue, identifiant in list(self._identifiants.items()):
@@ -2272,6 +2276,36 @@ class FenetreClaude(QMainWindow):
             ouvertes = {session for session, _ in liste}
             self._ecrire_les_fermees(
                 [s for s in self._sessions_fermees() if s not in ouvertes])
+            self._reglages.sync()
+
+    def _sujets_memorises(self):
+        """[CLA-108] {session: sujet} de la cle `sujets_sessions` ; illisible : vide."""
+        try:
+            valeur = json.loads(self._reglages.value(self.CLE_SUJETS, "") or "{}")
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(valeur, dict):
+            return {}
+        return {s: t for s, t in valeur.items() if isinstance(s, str) and isinstance(t, str)}
+
+    def _memoriser_les_sujets(self, sujets):
+        """[CLA-108] Garde le sujet de chaque conversation memorisee, lu dans le REGISTRE
+        (`sujets` = usage.sujets_par_onglet, donc celui de la session qui porte l'onglet, pas
+        un titre herite d'avant un /clear). Une entree sort avec sa conversation de
+        `sessions_ouvertes` (un /clear change le session_id : l'ancien part au battement
+        ou l'onglet passe au nouveau). Ecrit seulement si la table a change."""
+        if self._sessions_memorisees is None:
+            return
+        gardes = self._sujets_memorises()
+        portees = {session for session, _ in self._sessions_memorisees}
+        nouveaux = {s: t for s, t in gardes.items() if s in portees}
+        for vue, identifiant in self._identifiants.items():
+            conversation = self._conversations.get(vue)
+            sujet = sujets.get(identifiant)
+            if conversation and sujet and conversation[0] in portees:
+                nouveaux[conversation[0]] = sujet
+        if nouveaux != gardes:
+            self._reglages.setValue(self.CLE_SUJETS, json.dumps(nouveaux, ensure_ascii=False))
             self._reglages.sync()
 
     def _archiver_la_liste(self, liste):
@@ -2381,6 +2415,7 @@ class FenetreClaude(QMainWindow):
             return
         self._sessions_memorisees = a_rouvrir
         vivantes = usage.sessions_vivantes()
+        sujets_gardes = self._sujets_memorises()
         deja_ouvertes = []
         for session, dossier in a_rouvrir:
             if session in vivantes:
@@ -2390,6 +2425,14 @@ class FenetreClaude(QMainWindow):
             vue = self.ouvrir_session(dossier, conversation=session)
             if vue is None:
                 break
+            # [CLA-108] Le sujet revient au registre (s'il n'y est plus) et a l'onglet ; celui
+            # du registre, s'il existe, l'emporte (restaurer_sujet le rend). Registre pas encore
+            # recree (dock lance avant claude_acces_session.service) : l'onglet seul.
+            sujet = (usage.restaurer_sujet(session, sujets_gardes.get(session))
+                     or sujets_gardes.get(session))
+            if sujet:
+                self._sujets[vue] = sujet
+                self._afficher_titre(vue, sujet)
         if deja_ouvertes:
             self.statusBar().showMessage(
                 "Déjà ouverte(s) ailleurs, non reprise(s) : %s" % ", ".join(deja_ouvertes))

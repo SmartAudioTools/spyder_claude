@@ -301,6 +301,41 @@ def _premiere_ligne(chemin):
     return ligne
 
 
+def restaurer_sujet(session, sujet, dossier=None):
+    """[CLA-108] Repose `sujet-<session>` dans le registre s'il est ABSENT, et rend le sujet en
+    vigueur ("" si aucun).
+
+    Le registre vit sous XDG_RUNTIME_DIR, un tmpfs vide a chaque redemarrage : les sujets
+    s'y perdaient, et avec eux le titre d'onglet, le profil Superviseur (claude-profil.sh), la
+    reconnaissance d'un worker (claude-garde-vert.sh) et claude-fermer-worker.sh. Creation
+    exclusive (O_EXCL) : un sujet que la session vient de poser l'emporte toujours sur la
+    memoire du dock, et c'est lui qui est rendu. Une ligne, blancs ecrases, jamais executee."""
+    if not session or os.sep in session or session.startswith("."):
+        return ""
+    sujet = " ".join(str(sujet or "").split())[:SUJET_MAX]
+    if not sujet:
+        return ""
+    dossier = dossier or etat_instances.dossier_etat()
+    chemin = os.path.join(dossier, PREFIXE_SUJET + session)
+    try:
+        descripteur = os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o664)
+    except FileExistsError:
+        return _premiere_ligne(chemin)[:SUJET_MAX]
+    except (OSError, ValueError):  # ValueError : octet NUL dans une liste corrompue
+        return ""
+    try:
+        with os.fdopen(descripteur, "w", encoding="utf-8") as fichier:
+            fichier.write(sujet + "\n")
+    except OSError:
+        # tmpfs plein : ne pas laisser un sujet-<id> VIDE que les hooks liraient comme « aucun ».
+        try:
+            os.unlink(chemin)
+        except OSError:
+            pass
+        return ""
+    return sujet
+
+
 def sessions_vivantes(dossier=None):
     """Les session_id portes par une instance Claude VIVANTE, d'ou qu'elle soit lancee.
 
