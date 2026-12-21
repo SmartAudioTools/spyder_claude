@@ -7,7 +7,7 @@
 # d'environnement donnerait un panneau qui n'affiche jamais aucune couleur, sans le
 # moindre message.
 #
-# TROIS PRECAUTIONS, sans lesquelles ce test serait dangereux :
+# QUATRE PRECAUTIONS, sans lesquelles ce test serait dangereux :
 #   1. CLAUDE_REGISTRE ET XDG_RUNTIME_DIR sont deplaces : le registre ecrit est un faux,
 #      jamais celui des instances de l'utilisateur. CLAUDE_REGISTRE prime sur XDG_RUNTIME_DIR
 #      dans le hook, et il est pose dans toute session du compte claude : ne deplacer que
@@ -17,7 +17,9 @@
 #      ancetre ayant un terminal, et il n'y en aurait aucun) ;
 #   3. le pty est jetable et sa sortie est capturee : c'est ce qui permet de verifier
 #      qu'AUCUNE sequence OSC de couleur n'est ecrite pour un panneau (elle s'afficherait
-#      litteralement si le moteur ne la connait pas).
+#      litteralement si le moteur ne la connait pas) ;
+#   4. qdbus6 et consorts sont des faux, en tete du PATH : le vrai parlait a KWin et pouvait
+#      donner le focus a une fenetre reelle pendant le test (SmartOS [CLA-106], 21/12/2026).
 #
 # Lancement :  bash tests/test_hook_panneau.sh
 
@@ -33,6 +35,12 @@ HOOK="${HOOK:-$RACINE/config_files/Claude/claude-window.sh}"
 
 TEMP=$(mktemp -d "${TMPDIR:-/tmp}/test-hook-panneau.XXXXXX") || exit 1
 trap 'rm -rf "$TEMP"' EXIT
+mkdir -p "$TEMP/bin"
+for outil in qdbus6 qdbus gdbus busctl dbus-send kdotool; do
+	printf '#!/bin/sh\necho "%s $*" >> "%s/dbus.appels"\nexit 1\n' "$outil" "$TEMP" > "$TEMP/bin/$outil"
+	chmod +x "$TEMP/bin/$outil"
+done
+PATH="$TEMP/bin:$PATH"; export PATH
 
 echecs=0
 verifier() {
@@ -159,6 +167,12 @@ else
 	echo "ECHEC la couleur n'est plus posee pour une session ordinaire"
 	echecs=$((echecs + 1))
 fi
+
+echo
+echo "--- Le bureau reel n'est pas touche ---"
+# Appels recus par les faux : la preuve que le hook les a bien pris a la place des vrais.
+[ -s "$TEMP/dbus.appels" ] && echo "ok    appels D-Bus detournes : $(wc -l < "$TEMP/dbus.appels")" \
+	|| { echo "ECHEC aucun appel D-Bus recu par les faux outils"; echecs=$((echecs + 1)); }
 
 echo
 if [ "$echecs" -eq 0 ]; then
