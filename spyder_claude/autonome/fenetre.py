@@ -2582,6 +2582,11 @@ class FenetreClaude(QMainWindow):
         if voulu is None or parle not in (None, voulu[1]) \
                 or etat_instances.dictee_d_un_autre(vers=voulu[1]) is not None:
             return
+        # [CLA-102] NFO5-cadre (le professeur, 21/12/2026 : « La voix attend ») : un message tape et non
+        # envoye dans une AUTRE session garde le clavier, la voix attend qu'il parte ou soit efface.
+        active = self._vue_qui_a_le_clavier()
+        if brouillon_en_cours(active) and self._identifiants.get(active) != voulu[1]:
+            return
         if self.activer_session(voulu[1]):
             self._clavier_promis = time.monotonic()
             etat_instances.donner_cadre(voulu[0])

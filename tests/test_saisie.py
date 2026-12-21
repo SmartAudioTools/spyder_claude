@@ -295,6 +295,16 @@ class TestVueSansSession(unittest.TestCase):
         self.touche(Qt.Key_Return)
         self.assertEqual(self.micro(), 777)
 
+    def test_cla102_entree_au_prompt_rend_la_console(self):
+        """Le professeur, 21/12/2026 : commande finie, prompt, Entree : la console doit etre rendue
+        (avant : 60 s de temoin et de brouillon, les rouges attendaient)."""
+        self.shell = 777
+        self.touche(Qt.Key_Return)
+        self.assertFalse(saisie.brouillon_en_cours(self.vue))
+        with mock.patch.object(saisie, "GRACE_ENTREE", 0.05):
+            self.touche(Qt.Key_Return)
+        self.attendre(lambda: self.micro() is None)
+
     def test_tout_se_clot_apres_brouillon_max(self):
         self.shell = 777
         self.touche(Qt.Key_S, "s")

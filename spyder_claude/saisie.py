@@ -57,6 +57,11 @@ BROUILLON_ENTRETIEN = 10
 #: [CLA-102] Lecture de l'etat du pty d'une vue sans session qui a le clavier : une invite de mot de
 #: passe apparue sans touche (sudo appele par un script au bout de trois minutes) tient le temoin.
 VEILLE_INVITE = 0.5
+# [CLA-102] Entree dans une vue sans session rend la console (le professeur, 21/12/2026 : « le enter
+# il est cense debloquer la console ») ; le temoin reste GRACE_ENTREE s, le temps qu'un sudo ou un ssh
+# affiche son invite et que la veille (VEILLE_INVITE) la tienne. Au-dela, une invite plus lente n'est
+# plus protegee avant d'etre vue par la veille.
+GRACE_ENTREE = 3.0
 _SOURIS = (QEvent.MouseMove, QEvent.HoverMove, QEvent.Wheel)
 _derniere_souris = {"t": None}
 
@@ -289,6 +294,11 @@ class TemoinDeSaisie(QObject):
             if not self._entretien.isActive():     # aucune frappe recente ne le tient
                 self._retirer()
 
+    def _fin_de_grace(self):
+        """Apres Entree dans une console : rien n'a ete retape ni aucune invite vue, on rend."""
+        if not self.brouillon and not self._etat.get("invite"):
+            self._retirer()
+
     def clore(self):
         self.brouillon = False
         self._entretien.stop()
@@ -338,9 +348,15 @@ class TemoinDeSaisie(QObject):
             # [CLA-102] Vue sans session : Entree lance une commande (sudo, ssh) dont la suite se
             # tape encore ici ; elle ouvre ou prolonge la saisie au lieu de la clore.
             entree_shell = touche in _TOUCHES_ENTREE and self._sans_session()
-            if touche_close_la_saisie(touche, mods) and not entree_shell:
+            if entree_shell:
+                # La ligne est partie : le brouillon est clos, les rouges ne l'attendent plus.
+                self.brouillon = False
+                self._entretien.stop()
+                self._poser()
+                QTimer.singleShot(int(GRACE_ENTREE * 1000), self._fin_de_grace)
+            elif touche_close_la_saisie(touche, mods):
                 self.clore()
-            elif (self.brouillon or entree_shell
+            elif (self.brouillon
                   or touche_ouvre_la_saisie(touche, mods, evenement.text())):
                 self.brouillon = True
                 self._touche = time.monotonic()

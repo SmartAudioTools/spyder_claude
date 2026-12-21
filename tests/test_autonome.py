@@ -2088,6 +2088,30 @@ class TestSaisieGardeLeClavier(Banc):
         self.assertEqual(self.temoin("dock-cadre").split()[0], str(os.getpid()))
         self.assertIsNotNone(self.temoin("cadre-donne"))
 
+    def test_cla102_nfo5_cadre_la_voix_attend_le_brouillon(self):
+        """[CLA-102] NFO5-cadre : le professeur, 21/12/2026, « La voix attend » un message non envoye."""
+        f, a, b = self.preparer()
+        os.remove(os.path.join(etat_instances.dossier_etat(), "inst-%d" % os.getpid()))
+        a.setFocus()
+        APP.processEvents()
+        a.widgets_du_terminal = lambda: [a]
+        saisie.TemoinDeSaisie(a, os.getpid)
+        def touche(code, texte):
+            a.temoin_de_saisie.eventFilter(
+                a, QKeyEvent(QEvent.KeyPress, code, Qt.NoModifier, texte))
+        touche(Qt.Key_B, "b")
+        etat_instances.retirer_saisie(os.getpid())               # les 60 s sont passees
+        saisie._derniere_souris["t"] = None
+        self.registre("cadre-voulu", "%d %s\n" % (os.getpid(), f.identifiant_de(b)))
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual((self.clavier(f), self.temoin("cadre-donne")), ([a], None))
+        touche(Qt.Key_Return, "\r")                              # le message part
+        saisie._derniere_souris["t"] = None
+        f.relire_le_registre()
+        APP.processEvents()
+        self.assertEqual(self.clavier(f), [b])
+
     def test_aud20_fo1_jamais_pendant_la_voix_d_une_autre(self):
         f, a, b = self.preparer()
         saisie._derniere_souris["t"] = None
