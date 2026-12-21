@@ -855,6 +855,7 @@ class TestRegistreDetat(FauxRegistre):
         sa validation sont deux frappes distinctes, et la validation est un CR."""
         vue = self._session("aaa")
         autre = self._session("bbb")
+        vue.pids = (42, 43)   # Claude au premier plan ([AUD-20] K1)
         etat_instances.deposer_dictee("aaa", "bonjour", self.dossier)
         etat_instances.deposer_dictee("zzz", "pour un autre panneau", self.dossier)
         self.p.relire_le_registre()
@@ -869,10 +870,27 @@ class TestRegistreDetat(FauxRegistre):
         # Un identifiant qui n'est pas a nous reste en place pour son panneau.
         self.assertTrue(os.path.exists(os.path.join(self.dossier, "dictee-pane-zzz")))
 
+    def test_une_dictee_pour_un_onglet_ferme_est_gardee(self):
+        """[CLA-103] ND1 : l'onglet s'est ferme pendant la dictee ; le texte retire de sa boite
+        est garde dans dictees-orphelines.txt et une bulle le dit."""
+        self.p._identifiants_fermes.add("ccc")
+        etat_instances.deposer_dictee("ccc", "phrase pour un onglet ferme", self.dossier)
+        bulles = []
+        vraie = etat_instances.prevenir_dictee_non_remise
+        etat_instances.prevenir_dictee_non_remise = lambda *a, **k: bulles.append(a)
+        try:
+            self.p.relire_le_registre()
+        finally:
+            etat_instances.prevenir_dictee_non_remise = vraie
+        self.assertEqual(len(bulles), 1)
+        with open(os.path.join(self.dossier, "dictees-orphelines.txt"), encoding="utf-8") as f:
+            self.assertIn("phrase pour un onglet ferme", f.read())
+
     def test_une_dictee_en_flux_tape_ses_morceaux_dans_l_ordre_puis_valide(self):
         """Dictee en flux (23/10/2026) : les morceaux arrivent pendant qu'on parle, tapes
         sans validation et dans l'ordre des numeros ; la validation arrive seule, a la fin."""
         vue = self._session("aaa")
+        vue.pids = (42, 43)
         etat_instances.deposer_dictee("aaa", " monde", self.dossier, "@0002")
         etat_instances.deposer_dictee("aaa", "bonjour", self.dossier, "@0001")
         self.p.relire_le_registre()

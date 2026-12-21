@@ -2257,10 +2257,9 @@ class FenetreClaude(QMainWindow):
                         identifiant, texte, "dock autonome")
                     continue
                 self._taper_la_dictee(vue, *dictees.pop(identifiant))
-        for identifiant in dictees:
-            etat_instances.tracer_dictee(
-                "dock autonome : onglet %s ferme avant l'arrivee de la dictee - rien tape"
-                % identifiant)
+        for identifiant, (texte, _valider) in dictees.items():   # [CLA-103] ND1
+            etat_instances.garder_dictee_refusee(
+                identifiant, texte, "dock autonome", motif="ferme avant l'arrivee de la dictee")
 
         fenetres = usage.fenetres()
         if fenetres != self._dernieres_fenetres:

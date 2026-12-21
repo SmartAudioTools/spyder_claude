@@ -34,6 +34,11 @@ class BaseRegistre(unittest.TestCase):
         self._ancien = os.environ.get("XDG_RUNTIME_DIR")
         os.environ["XDG_RUNTIME_DIR"] = self.dossier_racine
         self.registre = etat_instances.dossier_etat()
+        # [CLA-103] ND1 : jamais de vraie bulle pendant les tests
+        self.bulles = []
+        prevenir = etat_instances.prevenir_dictee_non_remise
+        etat_instances.prevenir_dictee_non_remise = lambda *a: self.bulles.append(a)
+        self.addCleanup(setattr, etat_instances, "prevenir_dictee_non_remise", prevenir)
         os.makedirs(self.registre, exist_ok=True)
 
     def tearDown(self):
@@ -342,6 +347,14 @@ class TestDicteesATaper(BaseRegistre):
             self.assertIn("texte vieux@0001", garde.read())
         with open(os.path.join(dossier, "dictee.log")) as journal:
             self.assertIn("NON tapes", journal.read())
+        self.assertEqual(self.bulles, [("Onglet disparu", "texte vieux@0001")])
+
+    def test_cla103_nd1_onglet_ferme_texte_garde_et_bulle(self):
+        etat_instances.garder_dictee_refusee("zz", "bonjour", "dock", motif="ferme")
+        etat_instances.garder_dictee_refusee("zz", "", "dock", motif="ferme")   # validation seule
+        with open(os.path.join(etat_instances.dossier_etat(), "dictees-orphelines.txt")) as garde:
+            self.assertEqual(garde.read().count("bonjour"), 1)
+        self.assertEqual(self.bulles, [("Onglet ferme", "bonjour")])
 
 
 class TestVariablesDeSession(unittest.TestCase):

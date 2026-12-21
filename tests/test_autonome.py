@@ -2344,6 +2344,9 @@ class TestSaisieGardeLeClavier(Banc):
 
     def test_aud20_k1_dictee_refusee_quand_claude_a_quitte(self):
         """[AUD-20] K1 : le shell de la vue recevait la phrase dictee, puis Entree."""
+        prevenir = etat_instances.prevenir_dictee_non_remise
+        etat_instances.prevenir_dictee_non_remise = lambda *args: None   # aucune vraie bulle
+        self.addCleanup(setattr, etat_instances, "prevenir_dictee_non_remise", prevenir)
         f, a, b = self.preparer()
         a.pids, b.pids = (42, 42), (43, 99)
         a.envois.clear()
@@ -2358,6 +2361,21 @@ class TestSaisieGardeLeClavier(Banc):
             lignes = garde.read().splitlines()
         self.assertEqual(len(lignes), 1)
         self.assertIn("refusee-%s : bonjour" % f.identifiant_de(a), lignes[0])
+
+    def test_cla103_nd1_dictee_d_un_onglet_ferme_gardee_et_dite(self):
+        """[CLA-103] ND1 : la dictee arrivee apres la fermeture etait consommee puis jetee."""
+        f, _a, _b = self.preparer()
+        bulles = []
+        prevenir = etat_instances.prevenir_dictee_non_remise
+        etat_instances.prevenir_dictee_non_remise = lambda *args: bulles.append(args)
+        self.addCleanup(setattr, etat_instances, "prevenir_dictee_non_remise", prevenir)
+        f._identifiants_fermes.add("ferme1")
+        self.registre("dictee-pane-ferme1@0001.valider", "bonjour")
+        f.relire_le_registre()
+        with open(os.path.join(etat_instances.dossier_etat(), "dictees-orphelines.txt"),
+                  encoding="utf-8") as garde:
+            self.assertIn("refusee-ferme1 : bonjour", garde.read())
+        self.assertEqual([texte for _motif, texte in bulles], ["bonjour"])
 
     def test_fond_rouge_pendant_la_saisie_ne_prend_pas_le_clavier(self):
         """[CLA-41], 10/12/2026 18:12 : « le focus change encore alors que je suis en train

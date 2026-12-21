@@ -1641,10 +1641,9 @@ class PanneauClaude(PluginMainWidget):
                         identifiant, texte, "panneau Spyder")
                     continue
                 self._taper_la_dictee(vue, *dictees.pop(identifiant))
-        for identifiant in dictees:   # ce qui reste visait un onglet ferme
-            etat_instances.tracer_dictee(
-                "panneau : onglet %s ferme avant l'arrivee de la dictee - rien tape"
-                % identifiant)
+        for identifiant, (texte, _valider) in dictees.items():   # [CLA-103] ND1
+            etat_instances.garder_dictee_refusee(
+                identifiant, texte, "panneau Spyder", motif="ferme avant l'arrivee de la dictee")
 
         self._rafraichir_la_consommation()
 

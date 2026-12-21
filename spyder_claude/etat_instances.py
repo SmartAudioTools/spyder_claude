@@ -31,6 +31,7 @@ test ordinaire, sans serveur graphique ni Spyder installe.
 
 import fcntl
 import os
+import subprocess
 import time
 
 
@@ -545,35 +546,56 @@ def _garder_le_texte(nom, texte, dossier):
         garde.write("%s %s : %s\n" % (time.strftime("%d/%m %H:%M:%S"), nom, texte))
 
 
-def garder_dictee_refusee(identifiant, texte, qui, dossier=None):
+def prevenir_dictee_non_remise(motif, texte):
+    """[CLA-103] ND1 : claude-dictee.sh a deja compte « envoi=ok », le dire a l'ecran revient a celui
+    qui jette. Rend la main sans attendre ; notify-send absent : pas de bulle, le texte reste garde."""
+    try:
+        subprocess.Popen(
+            ["notify-send", "-a", "Claude", "-u", "critical", "-i", "audio-input-microphone",
+             "-h", "boolean:suppress-sound:true", "Claude - dictee non remise",
+             "%s. Ce que tu as dit : %s" % (motif, texte[:400])],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+    except OSError:
+        pass
+
+
+def garder_dictee_refusee(identifiant, texte, qui, dossier=None,
+                          motif="sans Claude (shell au premier plan)"):
     """[CLA-102] NFO8 : dictee refusee par K1 (Claude parti de l'onglet), deja retiree de sa boite :
-    le texte va dans `dictees-orphelines.txt`, comme K2, au lieu de n'en tracer que la longueur."""
+    le texte va dans `dictees-orphelines.txt`, comme K2, au lieu de n'en tracer que la longueur.
+    [CLA-103] ND1 : de meme pour un onglet ferme ; et une bulle le dit."""
+    if not texte:
+        return
     dossier = dossier or dossier_etat()
     try:
         _garder_le_texte("refusee-%s" % identifiant, texte, dossier)
         garde = "gardes dans dictees-orphelines.txt"
     except OSError:
         garde = "PERDUS (dictees-orphelines.txt inecrivable)"
-    tracer_dictee("%s : onglet %s sans Claude (shell au premier plan) - %d caracteres NON tapes, %s"
-                  % (qui, identifiant, len(texte), garde), dossier)
+    tracer_dictee("%s : onglet %s %s - %d caracteres NON tapes, %s"
+                  % (qui, identifiant, motif, len(texte), garde), dossier)
+    prevenir_dictee_non_remise("Onglet " + motif, texte)
 
 
 def _ranger_si_orpheline(chemin, dossier):
     """Dictee destinee a un onglet disparu (dock relance pendant la dictee) : le texte passe dans
-    `dictees-orphelines.txt` et le journal le dit, au lieu de rester la sans que rien ne le signale."""
+    `dictees-orphelines.txt` et le journal le dit, au lieu de rester la sans que rien ne le signale.
+    Rend le texte range ("" sinon) : la bulle est a l'appelant, une par passage."""
     try:
         if time.time() - os.stat(chemin).st_mtime < AGE_ORPHELINE:
-            return
+            return ""
         with open(chemin, "r", encoding="utf-8", errors="replace") as fichier:
             texte = fichier.read()
         if texte:
             _garder_le_texte(os.path.basename(chemin), texte, dossier)
         os.unlink(chemin)
     except OSError:
-        return
+        return ""
     if texte:
         tracer_dictee("%s : onglet disparu, %d caracteres NON tapes, gardes dans dictees-orphelines.txt"
                       % (os.path.basename(chemin), len(texte)), dossier)
+    return texte
 
 
 def dictees_a_taper(identifiants, dossier=None):
@@ -592,6 +614,7 @@ def dictees_a_taper(identifiants, dossier=None):
     dossier = dossier or dossier_etat()
     voulus = set(identifiants)
     depots = {}
+    orphelines = []
     try:
         noms = sorted(os.listdir(dossier))
     except OSError:
@@ -601,7 +624,7 @@ def dictees_a_taper(identifiants, dossier=None):
             continue
         identifiant, arobase, numero = nom[len(PREFIXE_DICTEE):].partition("@")
         if identifiant not in voulus:
-            _ranger_si_orpheline(os.path.join(dossier, nom), dossier)
+            orphelines.append(_ranger_si_orpheline(os.path.join(dossier, nom), dossier))
             continue
         if any(fin for _, fin in depots.get(identifiant, ())):
             continue
@@ -614,6 +637,8 @@ def dictees_a_taper(identifiants, dossier=None):
         except OSError:
             continue
         depots.setdefault(identifiant, []).append((texte, valider))
+    if any(orphelines):
+        prevenir_dictee_non_remise("Onglet disparu", "".join(orphelines))
     return {identifiant: ("".join(texte for texte, _ in liste), liste[-1][1])
             for identifiant, liste in depots.items()}
 
