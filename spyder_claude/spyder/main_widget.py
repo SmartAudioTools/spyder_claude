@@ -1036,7 +1036,7 @@ class PanneauClaude(PluginMainWidget):
         return self._identifiants.get(vue)
 
     def ouvrir_terminal(self, repertoire=None, commande=None, environnement=None,
-                        conversation=None):
+                        conversation=None, geste=True):
         """Cree un onglet, y lance un shell, puis y tape la commande de Claude.
 
         Le nom est celui du panneau de terminaux dont ce greffon reprend la mecanique ; le
@@ -1055,6 +1055,11 @@ class PanneauClaude(PluginMainWidget):
         `conversation` (un session_id) reprend CETTE conversation par `claude -r <id>`,
         sans passer par le selecteur — donc sans bandeau de nouvelle session : c'est la
         voie de `rouvrir_les_sessions`.
+
+        `geste` ([CLA-102] NFO10, reste de [AUD-20] FO8, meme garde que le dock) : False
+        quand aucun geste du professeur ne demande cet onglet (reprise au lancement de
+        Spyder) ; l'onglet neuf ne prend alors ni la page courante ni le clavier si une
+        saisie, la souris, un echange vocal d'une autre session ou un brouillon les tient.
         """
         if not konsole_view.DISPONIBLE:
             # Le binding manque : on le DIT dans le panneau plutot que d'echouer en
@@ -1063,6 +1068,15 @@ class PanneauClaude(PluginMainWidget):
             self._afficher_absence_du_binding()
             return None
         self._retirer_etat_vide()
+        actif = self.focusWidget()
+        gardienne = next((v for v in self._vues if actif is not None
+                          and (v is actif or v.isAncestorOf(actif))), None)
+        prend_le_clavier = geste or (clavier_libre_pour()
+                                     and not brouillon_en_cours(gardienne))
+        if not prend_le_clavier and gardienne is None:
+            # Clavier hors du panneau (editeur de Spyder...) : VueKonsole.demarrer donne le
+            # clavier a son terminal sans condition, il faut le rendre a qui l'avait.
+            gardienne = self.window().focusWidget()
         # L'IDENTITE DE LA SESSION, POSEE AVANT LE DEMARRAGE : les variables doivent etre
         # dans l'environnement du shell des sa naissance, sinon les hooks lances par la
         # premiere commande ne verraient rien.
@@ -1080,7 +1094,8 @@ class PanneauClaude(PluginMainWidget):
                                  os.path.basename(repertoire.rstrip("/")) or "/")
         index = self._onglets.addTab(vue, self._titre_court(titre))
         self._onglets.setTabToolTip(index, titre)
-        self._onglets.setCurrentIndex(index)
+        if prend_le_clavier:                                    # [CLA-102] NFO10
+            self._onglets.setCurrentIndex(index)
         # ⚠ LA LISTE DES SESSIONS SE TIENT ICI, ET ELLE EST LE SEUL ETAT VRAI DANS LES DEUX
         # MODES : en mosaique la barre d'onglets est vide, donc `self._onglets.count()` ne
         # dit plus rien. `_ajuster_affichage` et `_rouvrir_si_vide` la lisent tous les deux.
@@ -1102,8 +1117,13 @@ class PanneauClaude(PluginMainWidget):
         else:
             self._lancer(vue, self.commande_claude())
             self._poser_bandeau(vue)
-        vue.setFocus()
+        if prend_le_clavier:                                    # [CLA-102] NFO10
+            vue.setFocus()
         self._ajuster_affichage()
+        if not prend_le_clavier and gardienne is not None:
+            actif = self.focusWidget()    # la mosaique refaite a pu le lui retirer
+            if actif is None or not (actif is gardienne or gardienne.isAncestorOf(actif)):
+                gardienne.setFocus()
         self.update_actions()
         return vue
 
@@ -1660,7 +1680,7 @@ class PanneauClaude(PluginMainWidget):
                 a_rouvrir.append([session, dossier])
         self._sessions_memorisees = a_rouvrir
         for session, dossier in a_rouvrir:
-            self.ouvrir_terminal(dossier, conversation=session)
+            self.ouvrir_terminal(dossier, conversation=session, geste=False)
 
     def _fond_demande(self, vue, couleur):
         """La session a demande une couleur de fond (OSC 11) : la traduire en etat.

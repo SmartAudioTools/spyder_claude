@@ -50,13 +50,26 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from qtpy.QtCore import QEvent, QPointF, Qt, Signal  # noqa: E402
-from qtpy.QtWidgets import QApplication, QTabBar, QVBoxLayout, QWidget  # noqa: E402
+from qtpy.QtWidgets import (QApplication, QScrollBar, QTabBar,  # noqa: E402
+                            QVBoxLayout, QWidget)
 
 APP = QApplication.instance() or QApplication([])
 
 from spyder_claude import etat_instances, usage  # noqa: E402
 from spyder_claude.defilement import BarreDefilementEmulee  # noqa: E402
 from spyder_claude.spyder.main_widget import PanneauClaude  # noqa: E402
+from spyder_konsole import konsole_view  # noqa: E402
+
+# [CLA-102] Le constructeur du panneau ecrit ses jeux de couleurs derives (konsole_view.
+# preparer_schema) dans ~/.local/share/smartpythoneditor/qtermwidget-schemes : le VRAI
+# dossier de l'utilisateur. Sous le compte isole, ce dossier est en lecture seule, et les
+# 59 tests tombaient en setUp sur « OSError: [Errno 30] » (« 71 erreurs » de l'audit du
+# 20/12/2026, sur une version plus longue du fichier). Hors bac, le banc ecrasait les jeux
+# de l'editeur en service. Dossier jetable pour tout le module, retire a la sortie.
+_SCHEMAS_DU_BANC = tempfile.mkdtemp(prefix="banc_panneau_schemas_")
+konsole_view.DOSSIER_SCHEMAS = _SCHEMAS_DU_BANC
+import atexit  # noqa: E402
+atexit.register(shutil.rmtree, _SCHEMAS_DU_BANC, True)
 
 # Monter plusieurs panneaux dans le meme processus fait rouspeter le registre de Spyder :
 # chaque instance reenregistre ses boutons sous les memes identifiants. C'est attendu ici —
@@ -688,7 +701,9 @@ class TestBandeauNouvelleSession(unittest.TestCase):
 
         class Barre(BarreDefilementEmulee):
             def __init__(self, parent):
-                QWidget.__init__(self, parent)
+                # [CLA-102] La barre est une QScrollBar depuis la refonte de defilement.py :
+                # QWidget.__init__ leve « isn't a direct base class » sous PySide6.
+                QScrollBar.__init__(self, parent)
 
             def mesurer(self, fini):
                 rappels.append(fini)
@@ -1051,7 +1066,7 @@ class TestReouvertureDesSessions(FauxRegistre):
 
     def test_rouvrir_reprend_chaque_conversation_et_saute_l_illisible(self):
         appels = []
-        self.p.ouvrir_terminal = lambda dossier, conversation: appels.append(
+        self.p.ouvrir_terminal = lambda dossier, conversation, **_k: appels.append(
             (dossier, conversation))
         self.p.set_conf(self.CLE, [["S1", "/d1"], ["illisible"], ["S2", ""]])
         self.p.rouvrir_les_sessions()
@@ -1066,6 +1081,105 @@ class TestReouvertureDesSessions(FauxRegistre):
         # le bandeau du selecteur n'est pose que dans la branche SANS conversation
         self.assertLess(source.index("if conversation:"),
                         source.index("self._poser_bandeau(vue)"))
+
+class VueKonsoleFactice(FausseVue):
+    """Ce que `ouvrir_terminal` demande a VueKonsole, sans shell ni pty."""
+
+    sig_titre = Signal(str)
+    sig_fond = Signal(str)
+    sig_termine = Signal(int)
+
+    def __init__(self, parent=None, **_habillage):
+        super().__init__(parent)
+
+    def demarrer(self, commande=None, repertoire=None, environnement=None):
+        self.demarrage = (commande, repertoire, environnement)
+        self.setFocus()             # comme la vraie (konsole_view : _terminal.setFocus())
+
+
+class TestOuvertureSansGeste(unittest.TestCase):
+    """[CLA-102] NFO10, reste de [AUD-20] FO8 : `ouvrir_terminal` prenait la page courante
+    et le clavier sans garde, y compris a la reprise des sessions au lancement de Spyder
+    (`rouvrir_les_sessions`), pendant que le professeur ecrivait dans une autre session."""
+
+    def setUp(self):
+        from spyder_claude.spyder import main_widget
+        self.mw = main_widget
+        self.anciens = (main_widget.VueKonsole, konsole_view.DISPONIBLE,
+                        main_widget.clavier_libre_pour, main_widget.BarreDefilementEmulee,
+                        main_widget.TemoinDeSaisie)
+        self.addCleanup(self._restaurer)          # meme si la suite du setUp leve
+        main_widget.VueKonsole = VueKonsoleFactice
+        # barre et temoin ont leurs bancs (test_defilement, test_saisie) et veulent un terminal
+        main_widget.BarreDefilementEmulee = main_widget.TemoinDeSaisie = lambda *a, **k: None
+        konsole_view.DISPONIBLE = True
+        self.libre = True
+        main_widget.clavier_libre_pour = lambda identifiant=None: self.libre
+        self.p = panneau()
+        self.p.show()
+        self.a = self.p.ouvrir_terminal("/d1")
+        APP.processEvents()
+
+    def _restaurer(self):
+        (self.mw.VueKonsole, konsole_view.DISPONIBLE, self.mw.clavier_libre_pour,
+         self.mw.BarreDefilementEmulee, self.mw.TemoinDeSaisie) = self.anciens
+
+    def tearDown(self):
+        self.p.deleteLater()
+
+    def _clavier(self):
+        actif = self.p.focusWidget()
+        return [v for v in self.p._vues
+                if actif is not None and (v is actif or v.isAncestorOf(actif))]
+
+    def test_sans_geste_pendant_la_saisie_le_clavier_reste(self):
+        self.assertEqual(self._clavier(), [self.a])
+        self.libre = False                                  # saisie, souris ou voix ailleurs
+        b = self.p.ouvrir_terminal("/d2", geste=False)
+        APP.processEvents()
+        self.assertEqual(self._clavier(), [self.a])
+        self.assertIs(self.p._onglets.currentWidget(), self.a)
+        self.assertIn(b, self.p._vues)                      # ouverte quand meme, derriere
+
+    def test_sans_geste_clavier_libre_la_nouvelle_le_prend(self):
+        b = self.p.ouvrir_terminal("/d2", geste=False)
+        APP.processEvents()
+        self.assertEqual(self._clavier(), [b])
+
+    def test_le_geste_prend_le_clavier_meme_pendant_la_saisie(self):
+        self.libre = False
+        b = self.p.ouvrir_terminal("/d2")
+        APP.processEvents()
+        self.assertEqual(self._clavier(), [b])
+        self.assertIs(self.p._onglets.currentWidget(), b)
+
+    def test_sans_geste_la_premiere_vue_laisse_le_clavier_hors_du_panneau(self):
+        """Relecture W255 : la vraie `demarrer` prend le clavier ; sans vue gardienne
+        (clavier dans l'editeur de Spyder), la premiere session reprise le gardait."""
+        from qtpy.QtWidgets import QLineEdit
+        fenetre = QWidget()
+        disposition = QVBoxLayout(fenetre)
+        editeur = QLineEdit(fenetre)
+        disposition.addWidget(editeur)
+        p = panneau()
+        disposition.addWidget(p)
+        fenetre.show()
+        editeur.setFocus()
+        APP.processEvents()
+        self.libre = False
+        p.ouvrir_terminal("/d1", geste=False)
+        APP.processEvents()
+        self.assertIs(fenetre.focusWidget(), editeur)
+        fenetre.deleteLater()
+
+    def test_la_reprise_au_lancement_est_sans_geste(self):
+        appels = []
+        self.p.ouvrir_terminal = lambda *a, **k: appels.append(k.get("geste"))
+        self.p.set_conf(self.p.CLE_SESSIONS, [["S1", "/d1"]])
+        self.p.rouvrir_les_sessions()
+        self.p.set_conf(self.p.CLE_SESSIONS, [])
+        self.assertEqual(appels, [False])
+
 
 if __name__ == "__main__":
     # ⚠ PAS `unittest.main()` : il repose les filtres d'avertissement au demarrage
