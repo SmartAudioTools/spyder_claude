@@ -1135,6 +1135,9 @@ class TestKonsole(Banc):
         [a for a in menu.actions() if a.text() == "Konsole (sans Claude)"][0].trigger()
         konsole = f.sessions()[-1]
         self.assertIsNot(konsole, claude)
+        # Pas de /proc par defaut : le faux pid 42 peut exister dans l'espace de pids du bac a
+        # sable (suites lancees en parallele), et son dossier courant remplacait le depot.
+        konsole.pids = (0, 0)
         return f, depot, claude, konsole
 
     def test_le_plus_ouvre_un_shell_nu_dans_le_dossier_courant(self):
@@ -1661,7 +1664,9 @@ class TestDemandesDesSessions(Banc):
         etat_instances.deposer_demande_au_dock("d1", "relever\tsess-sup\tsupervise : relis\n")
         f.relire_le_registre()
         self.assertEqual(etat_instances.reponse_du_dock("d1"), "ok sess-sup")
-        QTest.qWait(100)                     # CR de /clear parti, sonde armee
+        # La condition, pas une duree : 100 ms fixes ont echoue une fois, machine chargee (21/12/2026).
+        # Laisse passer a tort un retour chariot en retard, jusqu'a 5 s ; un CR absent echoue toujours.
+        attendre_que(lambda: vue.envois[-2:] == ["/clear", "\r"], 5000)
         self.assertEqual(vue.envois[-2:], ["/clear", "\r"])
         for _ in range(3):                   # le tour finit, sorties : la session n'a pas change
             QTest.qWait(30)
@@ -1669,7 +1674,7 @@ class TestDemandesDesSessions(Banc):
         QTest.qWait(150)
         self.assertNotIn("supervise : relis", vue.envois)
         self.statusline(os.getpid(), f.identifiant_de(vue), "sess-neuve", depot)  # SessionStart clear
-        QTest.qWait(150)
+        attendre_que(lambda: vue.envois[-2:] == ["supervise : relis", "\r"], 5000)
         self.assertEqual(vue.envois[-2:], ["supervise : relis", "\r"])
         self.assertEqual(f._conversations[vue][0], "sess-neuve")
         # CR perdu (aucun UserPromptSubmit) : retapé ; le hook réécrit l'horodatage : plus rien.
@@ -2804,6 +2809,13 @@ class TestFiltreDesDepots(Banc):
         f.show()
         APP.processEvents()
         self.assertGreaterEqual(self.hauteur_de_l_en_tete(f), f.COTE_BOUTON)
+
+
+def attendre_que(condition, limite_ms):
+    """Rend la main a Qt jusqu'a ce que la condition soit vraie (PySide6 n'expose pas QTest.qWaitFor)."""
+    fin = time.monotonic() + limite_ms / 1000
+    while not condition() and time.monotonic() < fin:
+        QTest.qWait(10)
 
 
 def _geler_le_thread_qt():
