@@ -2,11 +2,9 @@
 
 Les VRAIES methodes de FenetreClaude (_geste, _onglet_change_a_la_main, _donner_le_clavier, ...)
 tournent sur une fenetre factice ; le registre (etat_instances) et clavier_protege sont simules.
-Chaque cas est rejoue deux fois :
-  - « branche » : le code de ce patch ;
-  - « sans »    : _geste muet et l'ancien battement (_donner_le_clavier_ancien), avec le registre
-                  que l'ancien TemoinDeSaisie aurait ecrit (saisie.inst, souris.inst -> protege).
-La colonne « sans » dit si le cas echoue sans le branchement (attendu : clic, molette, perte).
+Mesure du patch de branchement (22/12/2026, W259), avant le retrait de l'ancien battement : sans
+le branchement (ancien _donner_le_clavier), clic, molette, perte (temoin dock-jeton) et onglet pris a la
+main ECHOUAIENT ; souris, touche, entree, masquee s'accordaient avec l'ancien.
 
 Lancer : PYTHONPATH=. <python SmartPythonEditor> tests/test_jeton_fenetre.py
 """
@@ -19,7 +17,6 @@ from spyder_claude.autonome import jeton
 Fenetre = F.FenetreClaude
 METHODES = ("_geste", "_geste_vu_ici", "_par_le_code", "_onglet_change_a_la_main", "_jeton_evenement", "_jeton_appliquer",
             "_jeton_synchroniser", "_jeton_mettre_en_file", "_publier_le_jeton", "_pid_vers_onglet", "_donner_le_clavier",
-            "_donner_le_clavier_ancien", "_servir_le_cadre_voulu", "_servir_les_rouges",
             "ONGLET_DONNE_DOCK_INACTIF", "FICHIER_JETON", "DELAI_PROMESSE")
 
 
@@ -101,8 +98,6 @@ class Registre:
             _ecrire_temoin=lambda nom, texte, dossier=None: self.temoins.__setitem__(nom, texte) or True,
         )
         F.etat_instances = ei
-        F.clavier_protege = lambda: self.protege
-        F.clavier_libre_pour = lambda identifiant=None: not self.protege
         F.brouillon_en_cours = lambda vue: False
         F.souris_recente = lambda: False
 
@@ -116,10 +111,7 @@ def avancer(s):
 
 
 def battement(f, branche):
-    if branche:
-        f._donner_le_clavier()
-    else:
-        f._donner_le_clavier_ancien()
+    f._donner_le_clavier()
 
 
 def geste(f, nom, genre, reg, branche):
@@ -505,15 +497,11 @@ CAS = [
 
 def executer():
     echecs, lignes = [], []
-    for nom, sc, attendu, echoue_sans in CAS:
+    for nom, sc, attendu, _echouait_sans in CAS:
         avec = sc(True)
-        sans = sc(False)
         if avec != attendu:
-            echecs.append("%s : branche %r, attendu %r" % (nom, avec, attendu))
-        if (sans != attendu) != echoue_sans:
-            echecs.append("%s : sans branchement %r, echec attendu=%s" % (nom, sans, echoue_sans))
-        lignes.append("%-30s branche=%-5s sans=%-5s %s" % (
-            nom, avec, sans, "ECHOUE sans" if sans != attendu else "accord avec l'ancien"))
+            echecs.append("%s : %r, attendu %r" % (nom, avec, attendu))
+        lignes.append("%-30s %s" % (nom, avec))
     return echecs, lignes
 
 

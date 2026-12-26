@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """[CLA-120] etape 2 (W259) : l'arbitre jeton.py face a l'ANCIENNE logique du dock.
 
-L'ancienne logique est la vraie : FenetreClaude._servir_les_rouges (fenetre.py), appelee sur un
-self factice, avec les vraies saisie.prochain_rouge, brouillon_en_cours, clavier_libre_pour ; seul
+L'ancienne logique est la vraie : FenetreClaude._servir_les_rouges, retiree de fenetre.py au patch
+de nettoyage et relue ici dans la revision 4c484fe du greffon (git show), appelee sur un self factice, avec les vraies saisie.prochain_rouge, brouillon_en_cours, clavier_libre_pour ; seul
 le registre (etat_instances) est remplace par des valeurs posees. Chaque cas dit qui recoit le
 clavier selon l'une et l'autre, et si elles doivent s'accorder ou non (constat ecrit dans la section
 [CLA-120] de TODO - Claude.txt). Lancer : PYTHONPATH=. python3 tests/test_jeton_ancien.py, ou pytest.
@@ -28,6 +28,25 @@ class _Vue:
         self.temoin_de_saisie = SimpleNamespace(brouillon=brouillon)
 
 
+def _servir_les_rouges_d_avant():
+    """La methode d'avant le jeton, relue dans l'historique git (revision d'avant [CLA-120])."""
+    import subprocess
+    import textwrap
+    from spyder_claude.autonome import fenetre
+    racine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    source = subprocess.run(
+        ["git", "-c", "safe.directory=*", "-C", racine, "show", REVISION_D_AVANT + ":spyder_claude/autonome/fenetre.py"],
+        capture_output=True, text=True, check=True).stdout
+    debut = source.index("    def _servir_les_rouges(self):")
+    fin = source.index("\n    def ", debut + 10)
+    espace = {**vars(saisie), **vars(fenetre)}      # prochain_rouge, clavier_libre_pour... d'avant
+    exec(textwrap.dedent(source[debut:fin]), espace)
+    return espace["_servir_les_rouges"]
+
+
+REVISION_D_AVANT = "4c484fe"
+
+
 def ancien(active, rouges, etats, brouillon=False, saisie_inst=False, souris_il_y_a=None, echange=False):
     """Qui a le clavier apres un passage de l'ancien _servir_les_rouges."""
     vues = {n: _Vue(n, brouillon and n == active) for n in set([active, *rouges]) if n}
@@ -45,7 +64,7 @@ def ancien(active, rouges, etats, brouillon=False, saisie_inst=False, souris_il_
     with mock.patch.object(etat_instances, "saisie_en_cours", return_value=1 if saisie_inst else None), \
             mock.patch.object(etat_instances, "echange_d_un_autre", return_value=echange), \
             mock.patch.object(etat_instances, "tracer_dictee"):
-        FenetreClaude._servir_les_rouges(soi)
+        _servir_les_rouges_d_avant()(soi)
     saisie._derniere_souris["t"] = None
     return tenu["active"].nom if tenu["active"] else None
 

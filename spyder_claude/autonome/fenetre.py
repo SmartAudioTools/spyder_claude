@@ -59,8 +59,7 @@ from spyder_claude import etat_instances, usage
 from spyder_claude.autonome import apercu, filtre_depots, garde_gel, historique, jeton
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
-from spyder_claude.saisie import (TemoinDeSaisie, brouillon_en_cours, clavier_libre_pour,
-                                  clavier_protege, etat_change, message_parti, prochain_rouge,
+from spyder_claude.saisie import (TemoinDeSaisie, brouillon_en_cours, etat_change, message_parti,
                                   souris_recente, SOURIS_MAX)
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
 from spyder_claude.teinte_onglets import TeinteDesOnglets
@@ -2528,25 +2527,9 @@ class FenetreClaude(QMainWindow):
                     self._rouges.append(vue)
                 self._donner_le_clavier()      # [CLA-120] le jeton sert la file
 
+    #: Apres le cadre donne a une voix ou la demande de l'arbitre servie, l'onglet lui reste promis
+    #: tant que voix.pid ou le micro ne sont pas ecrits ([AUD-20] FO11).
     DELAI_PROMESSE = 3
-
-    def _servir_les_rouges(self):
-        """Le clavier a la plus ancienne session en attente, des qu'il est libre ([AUD-20] FO11).
-
-        Pas dans les DELAI_PROMESSE s apres l'avoir donne a une voix ou a la demande de l'arbitre :
-        tant que voix.pid ou le micro ne sont pas ecrits, rien d'autre ne dit qu'il est pris."""
-        if time.monotonic() - getattr(self, "_clavier_promis", -60) < self.DELAI_PROMESSE:
-            return
-        active = self._vue_qui_a_le_clavier()
-        vue = prochain_rouge(self._rouges, self._etats, active)
-        if vue is not None and not brouillon_en_cours(active) \
-                and clavier_libre_pour(self._identifiants.get(vue)):
-            self._rouges.remove(vue)
-            donne = self.activer_session(self._identifiants.get(vue))
-            etat_instances.tracer_dictee(
-                "dock autonome : session en attente %s -> clavier %s (pris a %s)" % (
-                    self._identifiants.get(vue), "donne" if donne else "REFUSE",
-                    self._identifiants.get(active)))
 
     def _changer_etat(self, vue, etat):
         """Un changement d'etat (registre ou OSC 11) : couleur, et bulle KDE si la session
@@ -2834,72 +2817,6 @@ class FenetreClaude(QMainWindow):
             if actif == cible:
                 self._promis, self._clavier_promis = actif, time.monotonic()
 
-    def _donner_le_clavier_ancien(self):
-        """[CLA-120] PLUS APPELEE (patch 3) ; retiree au patch 4 avec _servir_les_rouges et
-        _servir_le_cadre_voulu. La demande de l'arbitre, puis la session qui se met a parler ([CLA-28]).
-
-        Jamais pendant une saisie (temoin saisie.inst vivant) : la demande de l'arbitre
-        n'est alors pas consommee, elle attend l'Entree. Puis le professeur, 08/12/2026 :
-        « une fois que j'ai fait le enter, le focus part sur la session qui commence a me
-        parler juste apres » - une prise de parole vue pendant la saisie n'est donc pas
-        notee, elle donne le clavier des que la saisie est close.
-        """
-        # [CLA-41] la souris qui bouge aussi ; [CLA-63] micro ouvert : le clavier ne va
-        # qu'a la session dictee, la demande de l'arbitre attend la fermeture du micro.
-        protege = clavier_protege()
-        cible = etat_instances.demande_de_focus(consommer=False)
-        if cible:
-            dicte = etat_instances.dictee_d_un_autre(vers=cible)
-            # [CLA-102] NFO2 : ni la voix ni le micro a venir d'une AUTRE session (echange vocal)
-            if protege or dicte is not None or etat_instances.echange_d_un_autre(vers=cible):
-                if cible != getattr(self, "_cible_retenue", None):
-                    self._cible_retenue = cible
-                    etat_instances.tracer_dictee(
-                        "dock autonome : arbitre -> %s : clavier RETENU (saisie=%s dictee=%s)"
-                        % (cible, etat_instances.saisie_en_cours() is not None, dicte))
-            else:
-                donne = self.activer_session(cible)
-                if donne:
-                    self._clavier_promis = time.monotonic()
-                # [AUD-20] FO13 : onglet inconnu ici, la demande reste un moment pour le panneau.
-                if donne or cible in self._identifiants.values() \
-                        or etat_instances.demande_de_focus_perimee():
-                    etat_instances.demande_de_focus()
-                    self._cible_retenue = None
-                    etat_instances.tracer_dictee(
-                        "dock autonome : arbitre -> %s : clavier %s" % (
-                            cible, "donne" if donne else "REFUSE (masque, ou onglet inconnu ici)"))
-        parle = etat_instances.onglet_qui_parle()
-        dicte = etat_instances.dictee_d_un_autre(vers=parle) if parle else None
-        if protege or dicte is not None:
-            # Un locuteur qui se tait pendant la saisie est oublie : s'il reparle apres
-            # Entree, c'est une nouvelle prise de parole, le clavier doit le suivre.
-            if parle is None:
-                self._parle_avant = self._parle_retenu = None
-            elif parle != getattr(self, "_parle_avant", None) \
-                    and parle != getattr(self, "_parle_retenu", None):
-                # [CLA-41] trace du retard : une voix suivie 6 a 15 s apres son debut (21:39)
-                self._parle_retenu = parle
-                etat_instances.tracer_dictee(
-                    "dock autonome : voix de %s -> clavier RETENU (saisie=%s dictee=%s)"
-                    % (parle, etat_instances.saisie_en_cours() is not None, dicte))
-            return
-        if parle != getattr(self, "_parle_avant", None):
-            # [AUD-20] FO12 : notee seulement si le clavier est donne ; sinon (masque, inconnu)
-            # reessayee a chaque battement tant qu'elle parle, tracee une seule fois.
-            donne = bool(parle) and self.activer_session(parle)
-            if parle and (donne or parle != getattr(self, "_parle_refuse", None)):
-                # [CLA-41] trace : « le worker 1339 vient de me parler sans avoir le focus »
-                # (le professeur, 21:26), aucune saisie en cours, decision invisible jusque-la.
-                etat_instances.tracer_dictee(
-                    "dock autonome : voix de %s -> clavier %s (active=%s)"
-                    % (parle, "donne" if donne else "REFUSE (masque, ou onglet inconnu ici)",
-                       self.isActiveWindow()))
-            self._parle_refuse = None if donne else parle
-            self._parle_avant = parle if donne else None
-        self._servir_le_cadre_voulu(parle)
-        self._servir_les_rouges()
-
     def _publier_les_cadres(self):
         """[AUD-20] FO1 : quelles sessions ont un cadre ici, ecrit seulement au changement."""
         cadres = ([i for v, i in self._identifiants.items() if i and not self._est_masquee(v)],
@@ -2907,22 +2824,6 @@ class FenetreClaude(QMainWindow):
         if cadres != getattr(self, "_cadres_publies", None) \
                 and etat_instances.publier_cadres(*cadres):
             self._cadres_publies = cadres
-
-    def _servir_le_cadre_voulu(self, parle):
-        """[AUD-20] FO1 : une voix attend le cadre pour commencer. Appele hors de toute saisie ;
-        jamais pendant la voix ou la dictee d'une autre session."""
-        voulu = etat_instances.cadre_voulu()
-        if voulu is None or parle not in (None, voulu[1]) \
-                or etat_instances.dictee_d_un_autre(vers=voulu[1]) is not None:
-            return
-        # [CLA-102] NFO5-cadre (le professeur, 21/12/2026 : « La voix attend ») : un message tape et non
-        # envoye dans une AUTRE session garde le clavier, la voix attend qu'il parte ou soit efface.
-        active = self._vue_qui_a_le_clavier()
-        if brouillon_en_cours(active) and self._identifiants.get(active) != voulu[1]:
-            return
-        if self.activer_session(voulu[1]):
-            self._clavier_promis = time.monotonic()
-            etat_instances.donner_cadre(voulu[0])
 
     def activer_session(self, identifiant):
         for vue, identifiant_vue in self._identifiants.items():
