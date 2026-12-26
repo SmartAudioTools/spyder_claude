@@ -26,9 +26,17 @@ class Apercu(QWidget):
     """`montrer(chemin)` charge la page ; une ecriture du fichier la recharge, regroupee
     (DELAI ms) : un editeur ecrit souvent en plusieurs fois. Un enregistrement par renommage
     atomique retire le fichier de la surveillance, et le nouveau peut ne pas etre encore la
-    au rechargement : le DOSSIER est donc surveille aussi, et c'est lui qui signale le retour."""
+    au rechargement : le DOSSIER est donc surveille aussi, et c'est lui qui signale le retour.
+
+    [CLA-122] (le professeur, 22/12/2026 23:35 : le visualiseur « devrait se recharger tout
+    seul ») : la surveillance inotify peut manquer sans rien dire - addPath rend False quand
+    la limite de surveillances du compte est atteinte, et le dock ignorait ce refus. Une SONDE
+    (SONDE ms) compare donc l'etat du fichier (inode, taille, date) a celui de la version
+    chargee, et declenche le meme rechargement. Un fichier VIDE ne se charge jamais : c'est
+    une ecriture `open("w")` entre sa troncature et son contenu, la page en place reste."""
 
     DELAI = 300
+    SONDE = 1000
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -46,6 +54,10 @@ class Apercu(QWidget):
         self._minuterie.setSingleShot(True)
         self._minuterie.setInterval(self.DELAI)
         self._minuterie.timeout.connect(self.recharger)
+        self._chargee = None        # etat du fichier (_etat) a la derniere page chargee
+        self._sonde = QTimer(self)
+        self._sonde.setInterval(self.SONDE)
+        self._sonde.timeout.connect(self._sonder)
 
     def montrer(self, chemin):
         anciens = self._surveillance.files() + self._surveillance.directories()
@@ -55,6 +67,8 @@ class Apercu(QWidget):
         self.setWindowTitle("Aperçu — %s" % os.path.basename(self.chemin))
         self._surveillance.addPath(os.path.dirname(self.chemin))
         self._surveiller()
+        self._chargee = self._etat()
+        self._sonde.start()
         self.vue.setUrl(QUrl.fromLocalFile(self.chemin))
         self.show()
         self.raise_()
@@ -65,10 +79,28 @@ class Apercu(QWidget):
             return True
         return False
 
+    def _etat(self):
+        """(inode, taille, date en ns) du fichier, None s'il est absent."""
+        try:
+            etat = os.stat(self.chemin)
+        except (OSError, TypeError):
+            return None
+        return (etat.st_ino, etat.st_size, etat.st_mtime_ns)
+
+    def _sonder(self):
+        """Filet de la surveillance : un fichier change depuis la page chargee relance la
+        minuterie, sauf si elle court deja (une ecriture en cours la relancera)."""
+        etat = self._etat()
+        if etat is not None and etat != self._chargee and not self._minuterie.isActive():
+            self._minuterie.start()
+
     def recharger(self):
         """reload() et non setUrl() : la meme URL ne force pas toujours un rechargement. Fichier
-        absent (renommage en cours) : on garde la page, le dossier rappellera."""
-        if not self.chemin or not os.path.exists(self.chemin):
+        absent (renommage en cours) ou vide (troncature d'un `open("w")`, contenu pas encore
+        ecrit) : on garde la page, la surveillance ou la sonde rappellera."""
+        etat = self._etat() if self.chemin else None
+        if etat is None or etat[1] == 0:
             return
         self._surveiller()
+        self._chargee = etat
         self.vue.reload()
