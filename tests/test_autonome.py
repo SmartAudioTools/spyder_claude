@@ -2114,6 +2114,8 @@ class TestSaisieGardeLeClavier(Banc):
         f.activateWindow()
         a.setFocus()
         APP.processEvents()
+        from spyder_claude.autonome import jeton
+        f._jeton = jeton.etat_initial(f.identifiant_de(a))
         # L'instance de b tourne sous notre PID (vivant) ; la voix parle pour elle.
         self.registre("inst-%d" % os.getpid(),
                       "CW_STATE=busy\nCW_SINCE=1\nCW_KONSOLE=1\nCW_SVC=spyder\n"
@@ -2151,6 +2153,7 @@ class TestSaisieGardeLeClavier(Banc):
         """[CLA-102] NFO2 : la demande de l'arbitre vers a etait servie pendant la voix de b."""
         f, a, b = self.preparer()
         b.setFocus()
+        f._jeton = {**f._jeton, "actif": f.identifiant_de(b), "bail_fin": None}
         self.parler_pour_b()
         etat_instances.deposer_demande_de_focus(f.identifiant_de(a))
         f.relire_le_registre()
@@ -2166,10 +2169,21 @@ class TestSaisieGardeLeClavier(Banc):
         APP.processEvents()
         self.assertEqual(self.clavier(f), [a])
 
+    def test_cla120_clic_sur_le_titre_de_l_onglet_courant_donne_un_bail(self):
+        """[CLA-120] Relecture 5 W260, m4 : un clic sur le titre de l'onglet deja courant ne passe pas
+        par currentChanged ; il prend l'onglet comme un clic dans la vue (bail)."""
+        f, a, b = self.preparer()
+        f.basculer_mosaique(False)                  # en onglets : la mosaique ne passe pas par la barre
+        APP.processEvents()
+        f._jeton = {**f._jeton, "bail_fin": None}
+        f._onglets.tabBarClicked.emit(f._onglets.currentIndex())
+        self.assertIsNotNone(f._jeton["bail_fin"])
+
     def test_aud20_fo2_le_rouge_attend_la_voix_et_le_micro_d_une_autre(self):
         """[AUD-20] FO2 : a passait au rouge pendant la voix de b et lui prenait le clavier."""
         f, a, b = self.preparer()
         b.setFocus()
+        f._jeton = {**f._jeton, "actif": f.identifiant_de(b), "bail_fin": None}
         self.parler_pour_b()
         self.rougir(f, a)
         self.assertEqual(self.clavier(f), [b])
@@ -2189,12 +2203,13 @@ class TestSaisieGardeLeClavier(Banc):
         a.setFocus()
         APP.processEvents()
         a.widgets_du_terminal = lambda: [a]
-        saisie.TemoinDeSaisie(a, os.getpid)
+        saisie.TemoinDeSaisie(a, os.getpid, geste=lambda g: f._geste(a, g))
         def touche(code, texte):
             a.temoin_de_saisie.eventFilter(
                 a, QKeyEvent(QEvent.KeyPress, code, Qt.NoModifier, texte))
         touche(Qt.Key_B, "b")
         etat_instances.retirer_saisie(os.getpid())           # les 45 s sont passees
+        f._jeton["bail_fin"] = None                              # le bail aussi est passe
         self.assertIsNone(etat_instances.saisie_en_cours())
         self.rougir(f, b)
         self.assertEqual(self.clavier(f), [a])
@@ -2309,6 +2324,9 @@ class TestSaisieGardeLeClavier(Banc):
                 c.setFocus()
                 APP.processEvents()
                 etat_instances.retirer_saisie(1234)
+                # [CLA-120] La fin d'une saisie faite AVANT le « + » ne rend plus l'onglet neuf (relecture 4
+                # W260, defauts 4 et 5) : c'est l'Entree tapee dans c qui le rend.
+                f._geste(c, "entree")
                 saisie._derniere_souris["t"] = None
                 if par_l_arbitre:
                     etat_instances.deposer_demande_de_focus(f.identifiant_de(b))
@@ -2347,12 +2365,13 @@ class TestSaisieGardeLeClavier(Banc):
         a.setFocus()
         APP.processEvents()
         a.widgets_du_terminal = lambda: [a]
-        saisie.TemoinDeSaisie(a, os.getpid)
+        saisie.TemoinDeSaisie(a, os.getpid, geste=lambda g: f._geste(a, g))
         def touche(code, texte):
             a.temoin_de_saisie.eventFilter(
                 a, QKeyEvent(QEvent.KeyPress, code, Qt.NoModifier, texte))
         touche(Qt.Key_B, "b")
         etat_instances.retirer_saisie(os.getpid())               # les 60 s sont passees
+        f._jeton["bail_fin"] = None                              # le bail aussi est passe
         saisie._derniere_souris["t"] = None
         self.registre("cadre-voulu", "%d %s\n" % (os.getpid(), f.identifiant_de(b)))
         f.relire_le_registre()
@@ -2405,6 +2424,7 @@ class TestSaisieGardeLeClavier(Banc):
         a.temoin_de_saisie.eventFilter(
             a, QKeyEvent(QEvent.KeyPress, Qt.Key_B, Qt.NoModifier, "b"))
         etat_instances.retirer_saisie(os.getpid())               # les 60 s sont passees
+        f._jeton["bail_fin"] = None                              # le bail aussi est passe
         saisie._derniere_souris["t"] = None
         self.assertTrue(saisie.brouillon_en_cours(a))
         self.assertIsNotNone(f.ouvrir_session(geste=False))
@@ -2517,6 +2537,8 @@ class TestSaisieGardeLeClavier(Banc):
         APP.processEvents()
         self.assertEqual(self.clavier(f), [a])
         os.remove(os.path.join(etat_instances.dossier_etat(), "micro-ouvert"))   # micro ferme
+        f.relire_le_registre()                   # fin de dictee vue
+        f._geste(a, "entree")                    # le texte dicte est valide
         f.relire_le_registre()
         APP.processEvents()
         self.assertEqual(self.clavier(f), [b])
@@ -2530,6 +2552,8 @@ class TestSaisieGardeLeClavier(Banc):
         APP.processEvents()
         self.assertEqual(self.clavier(f), [a])
         os.remove(os.path.join(etat_instances.dossier_etat(), "micro-ouvert"))
+        f.relire_le_registre()                   # fin de dictee vue
+        f._geste(a, "entree")                    # le texte dicte est valide
         f.relire_le_registre()
         APP.processEvents()
         self.assertEqual(self.clavier(f), [b])

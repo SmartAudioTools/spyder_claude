@@ -112,6 +112,12 @@ class TestTemoinDeSaisie(unittest.TestCase):
         self.touche(Qt.Key_Return, "\r", Qt.ShiftModifier)
         self.assertEqual(self.micro(), 4321)
 
+    def test_alt_entree_est_un_saut_de_ligne(self):
+        """[CLA-120] Relecture 6 W260 : Alt+Entree (saut de ligne de Claude Code) ne clot pas la saisie."""
+        self.touche(Qt.Key_A, "a")
+        self.touche(Qt.Key_Return, "\r", Qt.AltModifier)
+        self.assertEqual(self.micro(), 4321)
+
     def test_echap_et_ctrl_c_abandonnent(self):
         for touche, texte, mods in ((Qt.Key_Escape, "\x1b", Qt.NoModifier),
                                     (Qt.Key_C, "\x03", Qt.ControlModifier)):
@@ -216,6 +222,52 @@ class TestTemoinDeSaisie(unittest.TestCase):
         etat_instances.poser_saisie(9999, self.registre)
         self.touche(Qt.Key_Return)
         self.assertEqual(self.micro(), 9999)
+
+
+class TestGestesDuJeton(unittest.TestCase):
+    """[CLA-120] Le temoin remet au jeton du dock chaque geste : clic et molette prennent, souris
+    (clavier ici seulement) et touche gardent, Entree d'une session rend ; Entree d'une console garde."""
+
+    def setUp(self):
+        self.temporaire = tempfile.mkdtemp()
+        self.registre = os.path.join(self.temporaire, "claude-windows")
+        os.makedirs(self.registre)
+        self.pid = 4321
+        self.gestes = []
+        self.vue = FausseVue()
+        self.temoin = TemoinDeSaisie(self.vue, lambda: self.pid, dossier=self.registre,
+                                     geste=self.gestes.append)
+
+    def tearDown(self):
+        self.vue.deleteLater()
+        APP.processEvents()
+        shutil.rmtree(self.temporaire, ignore_errors=True)
+
+    def test_chaque_geste(self):
+        from qtpy.QtCore import QPoint, QPointF
+        from qtpy.QtGui import QMouseEvent, QWheelEvent
+        t = self.vue.terminal
+        t.setMouseTracking(True)
+        souris = lambda genre, bouton: APP.sendEvent(t, QMouseEvent(  # noqa: E731
+            genre, QPointF(1, 1), QPointF(1, 1), bouton, bouton, Qt.NoModifier))
+        with mock.patch.object(saisie.QApplication, "focusWidget", return_value=None):
+            souris(QEvent.MouseMove, Qt.NoButton)          # clavier ailleurs : rien
+        self.assertEqual(self.gestes, [])
+        souris(QEvent.MouseButtonPress, Qt.LeftButton)
+        APP.sendEvent(t, QWheelEvent(QPointF(1, 1), QPointF(1, 1), QPoint(0, 0), QPoint(0, 120),
+                                     Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        with mock.patch.object(saisie.QApplication, "focusWidget", return_value=t):
+            souris(QEvent.MouseMove, Qt.NoButton)
+        APP.sendEvent(t, QKeyEvent(QEvent.KeyPress, Qt.Key_A, Qt.NoModifier, "a"))
+        APP.sendEvent(t, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.ShiftModifier, ""))
+        APP.sendEvent(t, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.AltModifier, ""))   # saut de ligne (W260, m3)
+        APP.sendEvent(t, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier, ""))
+        self.assertEqual(self.gestes, ["clic", "molette", "souris", "touche", "touche", "touche", "entree"])
+
+    def test_entree_d_une_console_garde(self):
+        self.pid = None                                   # pas de session : une Konsole
+        APP.sendEvent(self.vue.terminal, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier, ""))
+        self.assertEqual(self.gestes, ["touche"])
 
 
 class TestVueSansSession(unittest.TestCase):

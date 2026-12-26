@@ -56,11 +56,12 @@ from qtpy.QtWidgets import (QApplication, QDockWidget, QFileDialog,QGraphicsOpac
                             QTabBar, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from spyder_claude import etat_instances, usage
-from spyder_claude.autonome import apercu, filtre_depots, garde_gel, historique
+from spyder_claude.autonome import apercu, filtre_depots, garde_gel, historique, jeton
 from spyder_claude.compteurs import BandeauUsage
 from spyder_claude.defilement import BarreDefilementEmulee
 from spyder_claude.saisie import (TemoinDeSaisie, brouillon_en_cours, clavier_libre_pour,
-                                  clavier_protege, etat_change, message_parti, prochain_rouge)
+                                  clavier_protege, etat_change, message_parti, prochain_rouge,
+                                  souris_recente, SOURIS_MAX)
 from spyder_claude.mosaique import MARGE_CONGE, Cellule, Mosaique
 from spyder_claude.teinte_onglets import TeinteDesOnglets
 from spyder_konsole import konsole_view
@@ -364,7 +365,8 @@ class FenetreClaude(QMainWindow):
     def _vue_konsole(self, parent):
         vue = konsole_view.VueKonsole(parent, **self._habillage)
         BarreDefilementEmulee(vue)      # rendu plein ecran : defilement tenu par Claude
-        TemoinDeSaisie(vue, lambda: etat_instances.pid_de_l_onglet(self._identifiants.get(vue)))
+        TemoinDeSaisie(vue, lambda: etat_instances.pid_de_l_onglet(self._identifiants.get(vue)),
+                       geste=lambda genre: self._geste(vue, genre))
         return vue
 
     def __init__(self, reglages=None, dossier=None, fabrique_vue=None, theme=None,
@@ -417,6 +419,12 @@ class FenetreClaude(QMainWindow):
         self._etats = {}
         self._etats_osc = {}
         self._rouges = []    # vues passees en attente, pas encore servies ([AUD-20] FO11)
+        # [CLA-120] Le jeton de focus : l'onglet actif DU DOCK, seul decideur (autonome/jeton.py).
+        self._jeton = jeton.etat_initial()
+        self._jeton_publie = None
+        self._activation_par_le_jeton = False
+        self._saisie_du_registre = None     # onglet actif quand saisie.inst est apparu
+        self._saisie_ici = False            # un geste d'ici pendant cette saisie : sa fin ne rend pas
         self._apercu = None         # le volet d'apercu, cree au premier usage ([CLA-7] point 5)
         self._dock_apercu = None    # son panneau ancrable, hors du central ([CLA-39])
         self._notifications = {}    # vue -> identifiant de sa bulle « en attente » (notify-send)
@@ -462,6 +470,9 @@ class FenetreClaude(QMainWindow):
         self._onglets.tabBar().tabMoved.connect(self._suivre_l_ordre_des_onglets)
         # AVANT le cadre : la vue de l'onglet courant est empruntee a sa cellule.
         self._onglets.currentChanged.connect(self._suivre_l_onglet_courant)
+        self._onglets.currentChanged.connect(self._onglet_change_a_la_main)
+        # Clic sur le titre de l'onglet deja courant : pas de currentChanged (relecture 5 W260, m4).
+        self._onglets.tabBarClicked.connect(self._onglet_change_a_la_main)
         # Le coin du cadre suit le rang de l'onglet actif (cf. main_widget).
         for signal in (self._onglets.currentChanged, self._onglets.tabBar().tabMoved):
             # Pas pendant une bascule : chaque removeTab change l'onglet courant, et
@@ -627,7 +638,7 @@ class FenetreClaude(QMainWindow):
             if reponse.startswith("refus "):
                 QMessageBox.warning(self, "Claude", reponse[len("refus "):])
         if not self._vues:
-            self.ouvrir_session()
+            self.ouvrir_session(geste=False)   # ouverture automatique (relecture 4, defaut 6)
         self._minuteur.start()
 
     # ------------------------------------------------------------------ reglages
@@ -665,9 +676,17 @@ class FenetreClaude(QMainWindow):
         identifiant = uuid.uuid4().hex[:12]
         variables = etat_instances.variables_de_session(identifiant, os.getpid())
 
-        # [CLA-102] NFO5 : un brouillon non envoye garde le clavier au-dela de saisie.inst (60 s)
-        prend_le_clavier = geste or (clavier_libre_pour()
-                                     and not brouillon_en_cours(self._vue_qui_a_le_clavier()))
+        # [CLA-120] Le jeton decide : un geste du professeur prend (comme un clic) ; ouverte par une
+        # autre session, elle ne prend que si rien ne retient (ni bail, ni dictee, ni file d'attente).
+        if not geste:
+            self._donner_le_clavier()      # saisie, dictee ou brouillon pas encore vus du battement
+        if geste:
+            self._geste_vu_ici()   # « + » : comme _geste (relecture 4, defaut 4)
+        avant_jeton = self._jeton
+        self._jeton_synchroniser()
+        self._jeton, _ = jeton.arbitrer(self._jeton, {"type": "clic" if geste else "offre",
+                                                      "t": time.monotonic(), "onglet": identifiant})
+        prend_le_clavier = self._jeton["actif"] == identifiant
         gardienne = None if prend_le_clavier else self._vue_qui_a_le_clavier()
         vue = self._fabrique_vue(self._onglets)
         titre = "%s : %s" % (nom or ("Konsole" if shell else "Claude"),
@@ -685,7 +704,15 @@ class FenetreClaude(QMainWindow):
         else:
             index = self._ajouter_onglet(vue)
             if prend_le_clavier and not self._est_masquee(vue):    # [CLA-46] masquee : elle tourne, sans se montrer
-                self._onglets.setCurrentIndex(index)
+                self._activation_par_le_jeton = True
+                try:
+                    self._onglets.setCurrentIndex(index)
+                finally:
+                    self._activation_par_le_jeton = False
+        if prend_le_clavier and self._est_masquee(vue):
+            self._jeton = avant_jeton      # [CLA-46] une session masquee ne tient jamais le jeton
+            prend_le_clavier = False
+        self._publier_le_jeton()
 
         vue.sig_titre.connect(lambda texte, v=vue: self._titre_change(v, texte))
         vue.sig_sortie.connect(lambda v=vue: self._relancer_calme(v))
@@ -770,7 +797,7 @@ class FenetreClaude(QMainWindow):
         for vue in self._vues:
             index = self._onglet_de(vue)
             if index >= 0:
-                barre.setTabVisible(index, not self._est_masquee(vue))
+                self._par_le_code(barre.setTabVisible, index, not self._est_masquee(vue))   # R5
         if self._en_mosaique and not self._vues_affichees():
             # Mosaique vide = plus de « + » ni de combo (portes par une cellule) : retour aux
             # onglets, ou la combo du coin reste (relecteur W129).
@@ -782,7 +809,7 @@ class FenetreClaude(QMainWindow):
                 and self._est_masquee(self._vue_a(self._onglets.currentIndex())):
             affichees = self._vues_affichees()
             if affichees:
-                self._onglets.setCurrentIndex(self._onglet_de(affichees[0]))
+                self._par_le_code(self._onglets.setCurrentIndex, self._onglet_de(affichees[0]))
         for combo in self._combos_depots:
             combo.reconstruire()
 
@@ -1176,7 +1203,7 @@ class FenetreClaude(QMainWindow):
     def _taper_et_verifier(self, vue, message):
         onglet = str(self._identifiants.get(vue, ""))
         avant = usage.horodatages_par_onglet().get(onglet, 0)
-        self._taper_la_dictee(vue, message, valider=True)
+        self._taper_la_dictee(vue, message, valider=True, geste=False)   # releve automatique (relecture 5, M1)
         self._verifier_envoi(vue, onglet, avant, self.RELANCES_ENVOI)
 
     def _verifier_envoi(self, vue, onglet, avant, reste):
@@ -1446,7 +1473,7 @@ class FenetreClaude(QMainWindow):
         if self._mosaique.cellule_de(vue) is None and vue.parentWidget() is not emplacement:
             emplacement.layout().addWidget(vue)
             vue.show()
-        index = self._onglets.addTab(emplacement, titre or "Claude")
+        index = self._par_le_code(self._onglets.addTab, emplacement, titre or "Claude")
         self._onglets.setTabToolTip(index, self._titres.get(vue, ""))
         if self._est_masquee(vue):                  # [CLA-46]
             self._onglets.tabBar().setTabVisible(index, False)
@@ -1677,8 +1704,7 @@ class FenetreClaude(QMainWindow):
         if pid_shell > 0 and vue.pid_premier_plan() == pid_shell:
             self._arreter_relance(vue)
             self._lancer(vue, self._commande_nouvelle_session(suivi[2]))
-            if clavier_libre_pour(self._identifiants.get(vue)) \
-                    and not brouillon_en_cours(self._vue_qui_a_le_clavier()):   # [CLA-102] NFO5
+            if self._jeton["actif"] == self._identifiants.get(vue):   # [CLA-120] vue du jeton
                 vue.setFocus()
             return
         suivi[1] += self.PERIODE_RELANCE
@@ -1802,7 +1828,7 @@ class FenetreClaude(QMainWindow):
                 cellule.liberer()
             index = self._onglets.indexOf(emplacement) if emplacement is not None else -1
             if index >= 0:
-                self._onglets.removeTab(index)
+                self._par_le_code(self._onglets.removeTab, index)
             vue.deleteLater()
             if emplacement is not None:
                 emplacement.deleteLater()
@@ -1810,7 +1836,7 @@ class FenetreClaude(QMainWindow):
         if self._vues and not self._vues_affichees() \
                 and not filtre_depots.est_masque(self.dossier_par_defaut(), self._masques):
             # [CLA-46] La derniere session affichee fermee, il ne reste que des cachees :
-            # comme sans filtre, jamais rien a l'ecran (relecteur W129).
+            # comme sans filtre, jamais rien a l'ecran (relecteur W129). Suite d'une fermeture : un geste.
             self.ouvrir_session()
 
     def _rouvrir_si_vide(self):
@@ -1823,7 +1849,7 @@ class FenetreClaude(QMainWindow):
                 "Le bouton + en ouvre une autre ; si le problème persiste, vérifier que "
                 "la commande « %s » existe dans le shell." % self.commande_claude())
             return
-        self._differer(self, 0, self.ouvrir_session)
+        self._differer(self, 0, lambda: self.ouvrir_session(geste=False))
 
     def _etat_vide(self, texte):
         if self._onglets.count():
@@ -1832,13 +1858,13 @@ class FenetreClaude(QMainWindow):
         message.setAlignment(Qt.AlignCenter)
         message.setWordWrap(True)
         message.setObjectName("etat_vide")
-        self._onglets.addTab(message, "—")
+        self._par_le_code(self._onglets.addTab, message, "—")
 
     def _retirer_etat_vide(self):
         for index in reversed(range(self._onglets.count())):
             widget = self._onglets.widget(index)
             if widget is not None and widget.objectName() == "etat_vide":
-                self._onglets.removeTab(index)
+                self._par_le_code(self._onglets.removeTab, index)
                 widget.deleteLater()
 
     def closeEvent(self, evenement):  # noqa: N802 - API Qt
@@ -2059,7 +2085,7 @@ class FenetreClaude(QMainWindow):
         les emplacements des vues sont gardes (`_emplacements`), le reste detruit."""
         for index in reversed(range(self._onglets.count())):
             widget = self._onglets.widget(index)
-            self._onglets.removeTab(index)
+            self._par_le_code(self._onglets.removeTab, index)
             if getattr(widget, "vue_claude", None) is None:
                 widget.setParent(None)
                 widget.deleteLater()
@@ -2442,7 +2468,7 @@ class FenetreClaude(QMainWindow):
             # Sans moteur, aucun onglet ne s'ouvre : armer la memorisation ecrirait une liste
             # VIDE par-dessus celle d'avant ([KDE-12], 10/12/2026 : workers perdus apres une
             # mise a jour de Qt). On laisse la liste intacte et on affiche le message.
-            self.ouvrir_session()
+            self.ouvrir_session(geste=False)
             return
         self._sessions_memorisees = a_rouvrir
         vivantes = usage.sessions_vivantes()
@@ -2455,14 +2481,14 @@ class FenetreClaude(QMainWindow):
                 if not (isinstance(dossier, str) and os.path.isdir(dossier)):
                     replis.append(str(dossier))
                     dossier = None
-                if self.ouvrir_session(dossier, shell=True) is None:
+                if self.ouvrir_session(dossier, shell=True, geste=False) is None:
                     break
                 continue
             if session in vivantes:
                 deja_ouvertes.append(session)
                 self._reservees.append([session, dossier])
                 continue
-            vue = self.ouvrir_session(dossier, conversation=session)
+            vue = self.ouvrir_session(dossier, conversation=session, geste=False)   # reprise, pas un geste
             if vue is None:
                 break
             # [CLA-108] Le sujet revient au registre (s'il n'y est plus) et a l'onglet ; celui
@@ -2500,7 +2526,7 @@ class FenetreClaude(QMainWindow):
             if etat == "waiting":
                 if vue not in self._rouges:
                     self._rouges.append(vue)
-                self._servir_les_rouges()
+                self._donner_le_clavier()      # [CLA-120] le jeton sert la file
 
     DELAI_PROMESSE = 3
 
@@ -2576,7 +2602,7 @@ class FenetreClaude(QMainWindow):
                 self._notifications[vue] = ligne
             elif ligne == "afficher" and vue in self._vues:
                 self._se_montrer()
-                self.activer_session(self._identifiants.get(vue))
+                self._geste(vue, "clic")       # [CLA-120] le professeur l'a demandee : il prend
 
     def _appliquer_etat(self, vue, etat):
         if hasattr(vue, "appliquer_schema"):
@@ -2585,8 +2611,232 @@ class FenetreClaude(QMainWindow):
         if self._en_mosaique:
             self._mosaique.poser_couleur(vue, etat_instances.COULEURS.get(etat))
 
+    # ------------------------------------------------------------------ jeton de focus [CLA-120]
+
+    #: A TRANCHER n. 2 (professeur) : il est dans une AUTRE application quand la tete de file obtient le
+    #: jeton. True, choix prudent (W259) et comportement d'avant : l'onglet change dans le dock inactif, la
+    #: voix y parle, la dictee va a l'onglet actif du dock (decision 5 : jamais d'activation KWin, et sans
+    #: cela toute voix attendrait son retour). False : le jeton ne change pas d'onglet tant que la fenetre
+    #: du dock n'est pas active.
+    ONGLET_DONNE_DOCK_INACTIF = True
+    #: Temoin du registre ecrit a chaque changement : « <pid du dock>\n<identifiant de l'onglet actif> ».
+    #: claude-voix.sh et claude-dictee.sh devront le lire (modification SOUMISE, non faite) pour attendre
+    #: le jeton et s'arreter a sa perte ; sans elle, l'arret et la redite ne sont PAS obtenus.
+    FICHIER_JETON = "dock-jeton"
+    #: Signal « dialogue non fini » ([CLA-117], decision 3) : ABSENT du registre. Tant qu'il manque, Entree
+    #: rend toujours le jeton (signalements 19:52 et 20:05) ; la regle « jusqu'a la derniere question »
+    #: n'est tenue qu'une fois ce signal pose (etape 5).
+    SIGNAL_DIALOGUE = None
+
+    def _jeton_synchroniser(self):
+        """Premier passage : le jeton part de l'onglet courant, sans bail."""
+        if self._jeton["actif"] is None:
+            self._jeton = {**self._jeton,
+                           "actif": self._identifiants.get(self._vue_qui_a_le_clavier())}
+
+    def _par_le_code(self, fonction, *args):
+        """addTab/removeTab emettent currentChanged : pas un geste du professeur (relecture W259, D5)."""
+        precedent, self._activation_par_le_jeton = self._activation_par_le_jeton, True
+        try:
+            return fonction(*args)
+        finally:
+            self._activation_par_le_jeton = precedent
+
+    def _geste_vu_ici(self, frappe=False):
+        """Un geste d'ici a decide : la fin de la saisie en cours ne rend pas l'onglet. Une frappe d'ici
+        precede son propre saisie.inst : celle-la non plus (relecture 4 W260, defauts 3 a 5 ; relecture 5, M2)."""
+        self._saisie_du_registre = None
+        if frappe or etat_instances.saisie_en_cours() is not None:
+            self._saisie_ici = True
+
+    def _geste(self, vue, genre):
+        """Un geste du professeur dans `vue` (TemoinDeSaisie, onglet, bulle) : clic, molette,
+        souris, touche, entree."""
+        if vue is not None and vue in self._identifiants and self._est_masquee(vue):
+            return                                  # [CLA-46] depot masque : pas de jeton (W259, D6)
+        # Un geste d'ici a deja decide : la fin de saisie qui suit (Entree, Echap, Ctrl+C, FocusOut d'un
+        # clic ou de « + ») ne rend pas une seconde fois ; seule une saisie sans aucun geste vu d'ici (autre
+        # fenetre) rend a sa disparition (relecture W259, D2, D3 ; relecture 4 W260, defauts 3, 4, 5).
+        if genre != "souris":                       # le mouvement garde, il ne decide rien
+            self._geste_vu_ici(frappe=genre in ("touche", "entree"))
+        self._jeton_evenement(genre, self._identifiants.get(vue))
+
+    def _onglet_change_a_la_main(self, index):
+        """Un changement d'onglet que le jeton n'a pas fait : le professeur l'a pris (clic sur
+        l'onglet, raccourci clavier)."""
+        if self._activation_par_le_jeton or self._en_mosaique:
+            return
+        vue = self._vue_a(index)
+        if vue is not None and not self._est_masquee(vue):
+            self._geste_vu_ici()   # comme _geste (R1)
+            self._jeton_evenement("clic", self._identifiants.get(vue))
+
+    def _jeton_evenement(self, genre, onglet=None, **champs):
+        self._jeton_synchroniser()
+        t = time.monotonic()
+        if genre == "entree":
+            self._jeton_entree_t = t     # la souris d'avant l'Entree ne regarde plus (relecture 4, defaut 1)
+        self._jeton, actions = jeton.arbitrer(
+            self._jeton, {"type": genre, "t": t, "onglet": onglet, **champs})
+        self._jeton_appliquer(actions)
+
+    def _jeton_appliquer(self, actions):
+        for action, onglet in actions:
+            if action == "activer_onglet" and onglet is not None:
+                if not self.ONGLET_DONNE_DOCK_INACTIF and not self.isActiveWindow():
+                    self._onglet_a_montrer = onglet      # montre au retour (R4)
+                    continue
+                self._onglet_a_montrer = None
+                self._activation_par_le_jeton = True
+                try:
+                    donne = self.activer_session(onglet)
+                finally:
+                    self._activation_par_le_jeton = False
+                etat_instances.tracer_dictee("dock autonome : jeton -> %s : clavier %s" % (
+                    onglet, "donne" if donne else "REFUSE (masque, ou onglet inconnu ici)"))
+            elif action == "couper_voix_et_dictee":
+                etat_instances.tracer_dictee("dock autonome : jeton perdu par %s" % onglet)
+        self._publier_le_jeton()
+
+    def _publier_le_jeton(self):
+        actif = self._jeton["actif"]
+        if actif != self._jeton_publie and etat_instances._ecrire_temoin(
+                self.FICHIER_JETON, "%d\n%s\n" % (os.getpid(), actif or "")):
+            self._jeton_publie = actif
+
+    def _pid_vers_onglet(self, pid):
+        for identifiant in self._identifiants.values():
+            if identifiant and etat_instances.pid_de_l_onglet(identifiant) == pid:
+                return identifiant
+        return None
+
+    def _jeton_mettre_en_file(self, voulus, parle, voix=()):
+        """Les voix (demande de l'arbitre, cadre, echange, promesse) entrent en file devant le premier
+        rouge deja en file, les rouges a la fin ; ordre d'avant ([AUD-20] FO11)."""
+        rouges = {self._identifiants[v] for v in self._rouges}
+        ordre = sorted(voulus, key=lambda i: (i != parle, i != self._jeton["actif"]))
+        # Une voix passe devant les rouges, meme si sa session est rouge elle aussi (relecture W259, R2).
+        devants = [i for i in ordre if i not in rouges or i in voix]
+        for identifiant in devants:                    # devant le premier rouge deja en file
+            file = [i for i in self._jeton["file"] if i != identifiant]
+            # La voix qui PARLE passe en tete : une demande plus ancienne attend qu'elle finisse
+            # (ancien code, [CLA-102] NFO2 ; relecture 3 W259, defaut 2 ; W260).
+            rang = 0 if identifiant == parle else next(
+                (k for k, i in enumerate(file) if i in rouges and i not in voix), len(file))
+            if identifiant not in self._jeton["file"] or self._jeton["file"].index(identifiant) > rang:
+                self._jeton_evenement("veut_parler", identifiant, rang=rang)
+        for identifiant in ordre:
+            if identifiant not in self._jeton["file"]:
+                self._jeton_evenement("veut_parler", identifiant)
+
     def _donner_le_clavier(self):
-        """La demande de l'arbitre, puis la session qui se met a parler ([CLA-28]).
+        """[CLA-120] Le battement du jeton, SEUL decideur du clavier du dock.
+
+        Le registre devient des evenements de l'arbitre (autonome/jeton.py) : la file des sessions
+        qui veulent l'onglet (rouges, plus anciennes d'abord ; voix qui attend son cadre ; demande
+        de l'arbitre ; voix qui parle ; echange vocal en cours), la dictee ouverte (retient comme une
+        touche), puis le temps. Les anciens mecanismes n'en sont plus que des VUES : le cadre est
+        donne a la voix, la demande consommee, quand le jeton est a leur onglet.
+        """
+        par_id = {i: v for v, i in self._identifiants.items() if i}
+        if self._jeton["actif"] is not None and self._jeton["actif"] not in par_id:
+            self._jeton = jeton.etat_initial()      # sa session est fermee : on repart du courant
+        self._jeton_synchroniser()
+        visibles = {i for i, v in par_id.items() if not self._est_masquee(v)}
+        self._rouges[:] = [v for v in self._rouges
+                           if self._etats.get(v) == "waiting" and v in self._identifiants]
+        voulus = [self._identifiants[v] for v in self._rouges]
+        cadre = etat_instances.cadre_voulu()
+        cible = etat_instances.demande_de_focus(consommer=False)
+        parle = etat_instances.onglet_qui_parle()
+        actif = self._jeton["actif"]
+        # [AUD-20] FO2/FO4 : le trou entre la voix et le micro (micro-a-venir) tient l'onglet qui parle.
+        echange = actif if actif and etat_instances.echange_d_un_autre(vers="-") \
+            and not etat_instances.echange_d_un_autre(vers=actif) else None
+        # Ordre d'avant : la demande de l'arbitre, la voix qui parle ou attend son cadre, l'echange
+        # vocal, puis les rouges (servies seulement onglet libre, [AUD-20] FO1/FO2).
+        voulus = [i for i in (cible, parle, cadre and cadre[1], echange) if i] + voulus
+        if time.monotonic() - getattr(self, "_clavier_promis", -60) < self.DELAI_PROMESSE:
+            voulus.insert(0, self._promis)
+        voulus = [i for i in dict.fromkeys(voulus) if i in visibles]
+        voix = {i for i in (cible, parle, cadre and cadre[1], echange) if i}
+        if time.monotonic() - getattr(self, "_clavier_promis", -60) < self.DELAI_PROMESSE:
+            voix.add(self._promis)
+        for identifiant in list(self._jeton["file"]):
+            if identifiant not in voulus:
+                self._jeton_evenement("fini", identifiant)
+        # Le focus deplace par le professeur sans geste vu (clic dans une cellule de la mosaique hors
+        # filtre, raccourci) : il l'a pris.
+        id_focus = self._identifiants.get(self._vue_qui_a_le_clavier())
+        if id_focus in visibles and id_focus != self._jeton["actif"] \
+                and (self.ONGLET_DONNE_DOCK_INACTIF or self.isActiveWindow()):       # W259, D8
+            if getattr(self, "_onglet_a_montrer", None) == self._jeton["actif"]:
+                # Fenetre de retour au premier plan : montrer l'onglet que le jeton a donne pendant
+                # son absence (ONGLET_DONNE_DOCK_INACTIF = False), pas le reprendre (relecture W259, R4).
+                self._jeton_appliquer([("activer_onglet", self._jeton["actif"])])
+            elif self._jeton["actif"] in visibles:
+                self._saisie_du_registre = None     # comme _geste (R1) ; focus vu au battement, ordre
+                                                    # inconnu avec la saisie : pas de _saisie_ici
+                self._jeton_evenement("clic", id_focus)
+            else:
+                # L'onglet du jeton a disparu (session terminee, depot masque) : Qt a montre le voisin,
+                # ce n'est pas un geste, pas de bail (relecture W259, D5).
+                self._jeton = {**self._jeton, "actif": id_focus, "bail_fin": None}
+        # Le registre partage : une saisie (saisie.inst, ecrite par tout temoin, d'ici ou d'une autre
+        # fenetre) garde comme une touche, sa disparition rend comme Entree ; la souris (souris.inst) garde.
+        if etat_instances.saisie_en_cours() is not None:
+            if self._saisie_du_registre is None and not self._saisie_ici:
+                self._saisie_du_registre = self._jeton["actif"]
+            self._jeton_evenement("touche", self._jeton["actif"])
+        elif self._saisie_du_registre is not None:
+            ecrivante = par_id.get(self._saisie_du_registre)
+            if ecrivante is not None and brouillon_en_cours(ecrivante):
+                # saisie.inst retire a BROUILLON_MAX sans touche, brouillon encore ouvert : ce n'est
+                # pas une Entree (Entree clot le brouillon) ; la garde du brouillon ci-dessous tient
+                # l'onglet (relecture 3 W259, defaut 1 ; W260).
+                pass
+            elif self._jeton["actif"] == self._saisie_du_registre:
+                # Le jeton n'a pas change d'onglet depuis la frappe : sinon, l'Entree rendrait un onglet
+                # ou l'on n'a pas tape (relecture 4 W260, defaut 5).
+                # La voix arrivee dans ce meme passage entre en file AVANT l'Entree, devant les rouges
+                # deja en file : l'Entree lui rend l'onglet (ancien ordre, [AUD-20] FO11).
+                self._jeton_mettre_en_file(voulus, parle, voix)
+                self._jeton_evenement("entree", self._jeton["actif"])
+            self._saisie_du_registre = None
+        if etat_instances.saisie_en_cours() is None:
+            self._saisie_ici = False   # saisie d'ici (temoin) : aucune n'arme le rendu par sa fin (relecture 5, M2)
+        # souris.inst reste vrai SOURIS_MAX s : une Entree le rend tout de suite, ce mouvement d'avant
+        # ne rouvre pas le bail (relecture 4 W260, defaut 1).
+        entree_t = getattr(self, "_jeton_entree_t", None)
+        if souris_recente() and (entree_t is None or time.monotonic() - entree_t >= SOURIS_MAX):
+            self._jeton_evenement("souris", self._jeton["actif"])
+        dicte = etat_instances.dictee_d_un_autre(vers="-")
+        if dicte is not None and self._jeton["dictee"] is None:
+            onglet = self._pid_vers_onglet(dicte) if dicte != "fenetre" else None
+            self._jeton_evenement("dictee_debut", onglet or "hors-dock")   # W259, D7
+        elif dicte is None and self._jeton["dictee"] is not None:
+            self._jeton_evenement("dictee_fin", self._jeton["dictee"])
+        tenante = par_id.get(self._jeton["actif"])
+        if tenante is not None and brouillon_en_cours(tenante):
+            self._jeton_evenement("touche", self._jeton["actif"])
+        self._jeton_mettre_en_file(voulus, parle, voix)
+        self._jeton_evenement("tic", devant=voix)
+        # Vues du jeton : le cadre a la voix, la demande consommee, quand l'onglet est le sien.
+        actif = self._jeton["actif"]
+        if cadre is not None and actif == cadre[1] and jeton.peut_parler(self._jeton, actif):
+            etat_instances.donner_cadre(cadre[0])
+            self._promis, self._clavier_promis = actif, time.monotonic()
+        # Session masquee : elle ne prendra jamais l'onglet ([CLA-46]), sa demande se consomme tout de
+        # suite, comme l'ancien code (relecture 3 W259, defaut 3 ; W260).
+        if cible and (actif == cible or (cible in par_id and cible not in visibles)
+                      or (cible not in par_id and etat_instances.demande_de_focus_perimee())):
+            etat_instances.demande_de_focus()
+            if actif == cible:
+                self._promis, self._clavier_promis = actif, time.monotonic()
+
+    def _donner_le_clavier_ancien(self):
+        """[CLA-120] PLUS APPELEE (patch 3) ; retiree au patch 4 avec _servir_les_rouges et
+        _servir_le_cadre_voulu. La demande de l'arbitre, puis la session qui se met a parler ([CLA-28]).
 
         Jamais pendant une saisie (temoin saisie.inst vivant) : la demande de l'arbitre
         n'est alors pas consommee, elle attend l'Entree. Puis le professeur, 08/12/2026 :
@@ -2691,13 +2941,15 @@ class FenetreClaude(QMainWindow):
             return True
         return False
 
-    def _taper_la_dictee(self, vue, texte, valider=True):
-        """Texte, puis un CR SEUL 300 ms plus tard (cf. main_widget._taper_la_dictee)."""
+    def _taper_la_dictee(self, vue, texte, valider=True, geste=True):
+        """Texte, puis un CR SEUL 300 ms plus tard (cf. main_widget._taper_la_dictee). `geste=False` :
+        message automatique (releve), pas une Entree du professeur (relecture 5 W260, M1)."""
         if texte:
             vue.envoyer(texte)
         if valider:
             self._differer(vue, self.PAUSE_VALIDATION_DICTEE,
-                           lambda: (vue.envoyer("\r"), message_parti(vue)))
+                           lambda: (vue.envoyer("\r"), message_parti(vue),
+                                    geste and self._geste(vue, "entree")))
 
 
 def dossier_de_la_ligne_de_commande(argv):

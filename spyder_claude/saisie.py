@@ -156,9 +156,9 @@ def touche_ouvre_la_saisie(touche, modificateurs, texte):
 
 
 def touche_close_la_saisie(touche, modificateurs):
-    """Entree sans Maj (envoi), Echap, Ctrl+C (abandon)."""
+    """Entree sans Maj ni Alt (envoi ; Alt+Entree = saut de ligne, relecture 6 W260), Echap, Ctrl+C (abandon)."""
     if touche in _TOUCHES_ENTREE:
-        return not modificateurs & Qt.ShiftModifier
+        return not modificateurs & (Qt.ShiftModifier | Qt.AltModifier)
     if touche == Qt.Key_Escape:
         return True
     return touche == Qt.Key_C and bool(modificateurs & Qt.ControlModifier)
@@ -178,13 +178,16 @@ class TemoinDeSaisie(QObject):
     il y a trois minutes) tient aussi le temoin : `invite_sans_echo`, relue toutes les
     VEILLE_INVITE s, jusqu'a la fin de l'invite ou la perte du clavier par la vue.
     `dossier` : le registre (tests) ; defaut, etat_instances.dossier_etat().
+    `geste` : [CLA-120] appelable(genre) qui remet au jeton du dock chaque geste du professeur dans
+    la vue : « clic », « molette » (prennent), « souris », « touche » (gardent), « entree » (rend).
     """
 
-    def __init__(self, vue, pid_de_la_session, dossier=None):
+    def __init__(self, vue, pid_de_la_session, dossier=None, geste=None):
         super().__init__(vue)
         self._vue = vue
         self._pid_de_la_session = pid_de_la_session
         self._dossier = dossier
+        self._geste = geste or (lambda genre: None)
         # Le PID du temoin pose par cette vue, dans un dict et non un attribut : la vue
         # detruite (onglet ferme en pleine frappe) retire le temoin sans passer par `self`,
         # dont l'enveloppe Python peut deja etre partie. Sinon 45 s de silence.
@@ -284,6 +287,7 @@ class TemoinDeSaisie(QObject):
         if self._garde_le_focus() and self._sans_session():
             pid_shell = getattr(self._vue, "pid_shell", lambda: 0)()
             if invite_sans_echo(pid_shell):
+                self._geste("touche")      # [CLA-120] l'invite de mot de passe garde le jeton
                 self._etat["invite"] = True
                 self._poser()
                 return
@@ -334,6 +338,14 @@ class TemoinDeSaisie(QObject):
 
     def eventFilter(self, objet, evenement):  # noqa: N802 - API Qt
         genre = evenement.type()
+        # [CLA-120] decision 2a (le professeur, 22/12/2026 23:22) : « il faut cliquer dedans pour le
+        # prendre, ou glisser deux doigts, le mouvement servant seulement a garder un focus deja pris ».
+        if genre == QEvent.MouseButtonPress:
+            self._geste("clic")
+        elif genre == QEvent.Wheel:
+            self._geste("molette")
+        elif genre in _SOURIS and self._a_le_clavier():
+            self._geste("souris")
         if genre in _SOURIS:
             # Seule la session qui a le clavier compte : en survoler une autre, ou le dock
             # derriere une autre application, ne retient ni clavier ni voix. Le professeur,
@@ -348,6 +360,11 @@ class TemoinDeSaisie(QObject):
             # [CLA-102] Vue sans session : Entree lance une commande (sudo, ssh) dont la suite se
             # tape encore ici ; elle ouvre ou prolonge la saisie au lieu de la clore.
             entree_shell = touche in _TOUCHES_ENTREE and self._sans_session()
+            # [CLA-120] Entree (sans Maj) dans une session rend le jeton ; toute autre touche le garde,
+            # Entree d'une console aussi (la suite, sudo ou ssh, se tape encore ici).
+            self._geste("entree" if (touche in _TOUCHES_ENTREE and not entree_shell
+                                     and not mods & (Qt.ShiftModifier | Qt.AltModifier))
+                        else "touche")   # Alt+Entree : saut de ligne (relecture 5 W260, m3)
             if entree_shell:
                 # La ligne est partie : le brouillon est clos, les rouges ne l'attendent plus.
                 self.brouillon = False
