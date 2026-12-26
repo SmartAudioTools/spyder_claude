@@ -11,9 +11,50 @@ compte (etat stocke dans le navigateur), hors de portee d'un volet sans session.
 import os
 
 from qtpy.QtCore import QFileSystemWatcher, QTimer, QUrl
-from qtpy.QtWidgets import QVBoxLayout, QWidget
+from qtpy.QtWidgets import (QDockWidget, QHBoxLayout, QLabel, QSizePolicy, QStyle,
+                            QToolButton, QVBoxLayout, QWidget)
 
 FILTRE = "Pages (*.html *.htm *.svg *.png *.jpg *.jpeg *.gif *.pdf);;Tout (*)"
+
+try:        # epaisseurs des poignees de la fenetre sans cadre (greffon facultatif)
+    from spyder_window_controls.spyder.resize import CORNER, GRIP
+except ImportError:
+    CORNER, GRIP = 14, 5
+
+
+def habiller_le_panneau(panneau):
+    """[CLA-123] Barre de titre du panneau, boutons ecartes du coin de la fenetre.
+
+    Le professeur, 24/12/2026 : « la croix du dock html ne le ferme pas ». Le panneau est ancre
+    a DROITE d'une fenetre sans cadre : la croix de la barre de titre standard tombe dans le
+    coin haut-droit, sous la poignee de redimensionnement (CORNER px, toujours remontee
+    au-dessus du contenu) - le clic redimensionnait la fenetre. Cette barre garde les memes
+    gestes (titre, detacher, fermer ; glisser le titre deplace le panneau, QLabel ignorant la
+    souris) avec une marge de CORNER a droite et de GRIP en haut."""
+    barre = QWidget(panneau)
+    disposition = QHBoxLayout(barre)
+    disposition.setContentsMargins(6, GRIP, CORNER + 2, 0)
+    disposition.setSpacing(2)
+    titre = QLabel(panneau.windowTitle(), barre)
+    # Un long nom de page ne doit pas imposer sa largeur au panneau (la barre de Qt elidait) :
+    # le titre se coupe plutot que d'ecraser la zone des sessions.
+    titre.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    panneau.windowTitleChanged.connect(titre.setText)
+    disposition.addWidget(titre, 1)
+    for nom, icone, bulle, geste in (
+            ("qt_dockwidget_floatbutton", QStyle.SP_TitleBarNormalButton,
+             "Détacher / rattacher", lambda: panneau.setFloating(not panneau.isFloating())),
+            ("qt_dockwidget_closebutton", QStyle.SP_TitleBarCloseButton,
+             "Fermer (le globe le rouvre)", panneau.close)):
+        bouton = QToolButton(barre)
+        bouton.setObjectName(nom)
+        bouton.setAutoRaise(True)
+        bouton.setIcon(barre.style().standardIcon(icone))
+        bouton.setToolTip(bulle)
+        bouton.clicked.connect(lambda *_ignore, g=geste: g())
+        disposition.addWidget(bouton)
+    panneau.setTitleBarWidget(barre)
+    return barre
 
 
 def fabriquer_vue(parent):
@@ -63,6 +104,9 @@ class Apercu(QWidget):
         anciens = self._surveillance.files() + self._surveillance.directories()
         if anciens:
             self._surveillance.removePaths(anciens)
+        panneau = self.parentWidget()
+        if isinstance(panneau, QDockWidget) and panneau.titleBarWidget() is None:
+            habiller_le_panneau(panneau)
         self.chemin = os.path.abspath(chemin)
         self.setWindowTitle("Aperçu — %s" % os.path.basename(self.chemin))
         self._surveillance.addPath(os.path.dirname(self.chemin))
